@@ -15,6 +15,7 @@ import {
   KeyRound,
   Loader2,
   Lock,
+  LogOut,
   Plus,
   RefreshCw,
   RotateCw,
@@ -23,24 +24,31 @@ import {
   ShieldCheck,
   Sparkles,
   Trash2,
+  UserCheck,
   X,
   XCircle,
 } from "lucide-react";
 import {
   type KeyRecordPublic,
+  type OfficerProfile,
   type RecordSummary,
+  OFFICER_SESSION_CLEARED_EVENT,
   correctRecord,
+  getCurrentOfficer,
   getFriendlyErrorMessage,
   getKeys,
   getRecordProof,
   getRecords,
+  getStoredOfficerSession,
   issueRecord,
+  logoutOfficer,
   revokeKey,
   revokeRecord,
   rotateKey,
   shredRecord,
 } from "@/lib/api";
 import { useI18n } from "@/lib/i18n";
+import { OfficerLoginGate } from "./OfficerLoginGate";
 import { MagneticButton } from "./motion/MagneticButton";
 import { SpotlightBentoCard } from "./motion/SpotlightBentoCard";
 
@@ -221,6 +229,11 @@ export function DepartmentConsole({
 }: DepartmentConsoleProps) {
   const { t } = useI18n();
 
+  // Simulated Parichay / DSC officer session
+  const [officer, setOfficer] = useState<OfficerProfile | null>(null);
+  const [sessionChecked, setSessionChecked] = useState(false);
+  const [sessionExpired, setSessionExpired] = useState(false);
+
   const [subView, setSubView] = useState<ConsoleSubView>("issue");
   const [records, setRecords] = useState<RecordSummary[]>([]);
   const [keys, setKeys] = useState<KeyRecordPublic[]>([]);
@@ -308,6 +321,83 @@ export function DepartmentConsole({
     revokeKeyTarget,
     revokingKey,
   ]);
+
+  useEffect(() => {
+    let cancelled = false;
+    const onCleared = () => {
+      setOfficer(null);
+      setSessionExpired(true);
+    };
+    window.addEventListener(OFFICER_SESSION_CLEARED_EVENT, onCleared);
+
+    const stored = getStoredOfficerSession();
+    if (!stored) {
+      Promise.resolve().then(() => {
+        if (!cancelled) setSessionChecked(true);
+      });
+    } else {
+      getCurrentOfficer()
+        .then((verified) => {
+          if (cancelled) return;
+          setOfficer(verified);
+          setSessionExpired(false);
+          setIssueDept((prev) =>
+            verified.allowed_depts.includes(prev)
+              ? prev
+              : ((verified.allowed_depts[0] as Department) ?? "REV-LAND")
+          );
+        })
+        .catch(() => {
+          if (cancelled) return;
+          logoutOfficer(false);
+          setOfficer(null);
+        })
+        .finally(() => {
+          if (!cancelled) setSessionChecked(true);
+        });
+    }
+
+    return () => {
+      cancelled = true;
+      window.removeEventListener(OFFICER_SESSION_CLEARED_EVENT, onCleared);
+    };
+  }, []);
+
+  const handleAuthenticated = useCallback((nextOfficer: OfficerProfile) => {
+    setOfficer(nextOfficer);
+    setSessionExpired(false);
+    setIssueError(null);
+    const defaultDept = (nextOfficer.allowed_depts[0] as Department) ?? "REV-LAND";
+    setIssueDept((prev) =>
+      nextOfficer.allowed_depts.includes(prev) ? prev : defaultDept
+    );
+    setSubView("issue");
+  }, []);
+
+  const handleSignOut = useCallback(() => {
+    logoutOfficer(false);
+    setOfficer(null);
+    setSessionExpired(false);
+    setCorrectTarget(null);
+    setRevokeTarget(null);
+    setShredTarget(null);
+    setRotateTarget(null);
+    setRevokeKeyTarget(null);
+  }, []);
+
+  const availableIssueDepts = useMemo<Department[]>(() => {
+    if (!officer) return [...DEPARTMENTS];
+    const allowed = DEPARTMENTS.filter((d) => officer.allowed_depts.includes(d));
+    return allowed.length > 0 ? allowed : [...DEPARTMENTS];
+  }, [officer]);
+
+  const canModifyDept = useCallback(
+    (dept: string): boolean => {
+      if (!officer) return false;
+      return officer.allowed_depts.includes(dept);
+    },
+    [officer]
+  );
 
   const fetchAll = useCallback(async (isManual = false) => {
     if (isManual) setRefreshing(true);
@@ -662,6 +752,11 @@ export function DepartmentConsole({
 
   const renderKeyCard = (key: KeyRecordPublic, isLogKey: boolean) => {
     const status = getKeyStatus(key);
+    const isAdmin = officer?.role === "CHIEF_ADMIN";
+    const hasKeyAccess = isLogKey ? isAdmin : canModifyDept(key.entity);
+    const scopeHint = isLogKey
+      ? t("auth.requiresAdmin")
+      : t("auth.requiresScope", { dept: key.entity });
     const statusStyle =
       status === "ACTIVE"
         ? "bg-[#E1FF04] text-[#0B2E22]"
@@ -691,7 +786,7 @@ export function DepartmentConsole({
             </p>
           </div>
 
-          {!isLogKey && (
+          {hasKeyAccess && !isLogKey ? (
             <div className="flex items-center gap-1.5">
               {status === "ACTIVE" && (
                 <button
@@ -714,6 +809,14 @@ export function DepartmentConsole({
                 </button>
               )}
             </div>
+          ) : (
+            <span
+              title={scopeHint}
+              className="inline-flex items-center gap-1 rounded-full border border-[#0B2E22]/12 bg-[#FAF9F6] px-2.5 py-1 text-[10px] font-bold text-[#0B2E22]/60"
+            >
+              <Lock className="h-3 w-3 shrink-0" />
+              {scopeHint}
+            </span>
           )}
         </div>
 
@@ -761,8 +864,74 @@ export function DepartmentConsole({
     );
   };
 
+  if (!sessionChecked) {
+    return (
+      <div className="flex h-full min-h-0 flex-1 items-center justify-center bg-[#F1F2EE] text-xs font-semibold text-[#0B2E22]/60">
+        <Loader2 className="mr-2 h-4 w-4 animate-spin" />
+        {t("common.loading")}
+      </div>
+    );
+  }
+
+  if (!officer) {
+    return (
+      <OfficerLoginGate
+        onAuthenticated={handleAuthenticated}
+        expiredNotice={sessionExpired}
+      />
+    );
+  }
+
+  const isChiefAdmin = officer.role === "CHIEF_ADMIN";
+
   return (
     <div className="flex h-full min-h-0 flex-1 flex-col overflow-hidden bg-[#F1F2EE]">
+      {/* Active Officer Identity Bar (RBAC Scope + Bound Ed25519 Key) */}
+      <div className="flex shrink-0 flex-wrap items-center justify-between gap-2.5 border-b border-white/10 bg-[#0B2E22] px-5 py-2.5 text-white">
+        <div className="flex flex-wrap items-center gap-2.5">
+          <div className="inline-flex h-7 w-7 items-center justify-center rounded-full bg-[#E1FF04] text-[#0B2E22]">
+            <UserCheck className="h-3.5 w-3.5" />
+          </div>
+          <div className="leading-tight">
+            <div className="flex flex-wrap items-center gap-2">
+              <span className="text-[11px] font-semibold text-white/60">
+                {t("auth.activeSessionLabel")}:
+              </span>
+              <span className="text-xs font-extrabold text-white">{officer.name}</span>
+              <span className="rounded-full bg-[#E1FF04] px-2 py-0.5 font-mono text-[9.5px] font-extrabold text-[#0B2E22]">
+                {isChiefAdmin ? t("auth.roleAdmin") : t("auth.roleOfficer")}
+              </span>
+            </div>
+            <p className="text-[10.5px] text-white/65">{officer.title}</p>
+          </div>
+        </div>
+
+        <div className="flex flex-wrap items-center gap-2">
+          <div className="flex flex-wrap items-center gap-1">
+            {officer.allowed_depts.map((dept) => (
+              <span
+                key={dept}
+                className="rounded-full border border-white/20 bg-white/10 px-2 py-0.5 font-mono text-[10px] font-bold text-[#E1FF04]"
+              >
+                {dept}
+              </span>
+            ))}
+          </div>
+          <span className="inline-flex items-center gap-1 rounded-full border border-[#14C8FF]/35 bg-[#14C8FF]/12 px-2.5 py-0.5 font-mono text-[10px] font-bold text-[#14C8FF]">
+            <KeyRound className="h-3 w-3" />
+            {t("auth.boundKeyLabel")}: {officer.bound_key_id}
+          </span>
+          <button
+            type="button"
+            onClick={handleSignOut}
+            className="inline-flex cursor-pointer items-center gap-1.5 rounded-full border border-white/20 bg-white/10 px-3 py-1 text-[11px] font-bold text-white transition hover:bg-[#E1FF04] hover:text-[#0B2E22]"
+          >
+            <LogOut className="h-3 w-3" />
+            {t("auth.signOutBtn")}
+          </button>
+        </div>
+      </div>
+
       {/* Compact Top Bar with Framer Motion Sliding Pill Switcher */}
       <header className="flex shrink-0 flex-wrap items-center justify-between gap-3 border-b border-[#0B2E22]/8 bg-white px-5 py-3.5">
         <div>
@@ -968,12 +1137,20 @@ export function DepartmentConsole({
                         onChange={(e) => setIssueDept(e.target.value as Department)}
                         className="w-full rounded-2xl border border-[#0B2E22]/15 bg-[#FAF9F6] px-3.5 py-2.5 text-sm font-semibold text-[#0B2E22] focus:border-[#0B2E22] focus:bg-white focus:outline-none"
                       >
-                        {DEPARTMENTS.map((dept) => (
+                        {availableIssueDepts.map((dept) => (
                           <option key={dept} value={dept}>
                             {t(DEPT_SHORT_KEYS[dept] ?? dept)} — {t(DEPT_LABEL_KEYS[dept])}
                           </option>
                         ))}
                       </select>
+                      <p className="mt-1 inline-flex items-center gap-1 text-[10.5px] font-semibold text-[#0B2E22]/58">
+                        <Lock className="h-3 w-3 shrink-0" />
+                        {isChiefAdmin
+                          ? t("auth.adminScopeNote")
+                          : t("auth.scopedNote", {
+                              depts: officer.allowed_depts.join(", "),
+                            })}
+                      </p>
                     </div>
 
                     <div>
@@ -1226,6 +1403,8 @@ export function DepartmentConsole({
                     <tbody className="divide-y divide-[#0B2E22]/6">
                       {filteredRecords.map((rec) => {
                         const isRevoked = rec.status === "REVOKED";
+                        const hasDeptAccess = canModifyDept(rec.dept);
+                        const deptHint = t("auth.requiresScope", { dept: rec.dept });
                         return (
                           <tr
                             key={`${rec.dept}-${rec.record_id}`}
@@ -1288,11 +1467,21 @@ export function DepartmentConsole({
                                     {t("common.verify")} →
                                   </button>
                                 )}
+                                {!hasDeptAccess && (
+                                  <span
+                                    title={deptHint}
+                                    className="inline-flex items-center gap-1 rounded-full border border-[#0B2E22]/12 bg-[#FAF9F6] px-2 py-1 text-[10px] font-bold text-[#0B2E22]/55"
+                                  >
+                                    <Lock className="h-2.5 w-2.5 shrink-0" />
+                                    {rec.dept}
+                                  </span>
+                                )}
                                 <button
                                   type="button"
                                   onClick={() => void openCorrectModal(rec)}
-                                  disabled={isRevoked}
-                                  className="inline-flex cursor-pointer items-center gap-1 rounded-full border border-[#0B2E22]/15 bg-white px-2.5 py-1 text-[11px] font-bold text-[#0B2E22] hover:bg-[#F1F2EE] disabled:opacity-40"
+                                  disabled={isRevoked || !hasDeptAccess}
+                                  title={!hasDeptAccess ? deptHint : undefined}
+                                  className="inline-flex cursor-pointer items-center gap-1 rounded-full border border-[#0B2E22]/15 bg-white px-2.5 py-1 text-[11px] font-bold text-[#0B2E22] hover:bg-[#F1F2EE] disabled:cursor-not-allowed disabled:opacity-40"
                                 >
                                   <FileEdit className="h-3 w-3" />
                                   v{rec.latest_version + 1}+
@@ -1304,8 +1493,9 @@ export function DepartmentConsole({
                                     setRevokeReasonText("");
                                     setRevokeRecordError(null);
                                   }}
-                                  disabled={isRevoked}
-                                  className="inline-flex cursor-pointer items-center gap-1 rounded-full border border-[#FF3B30]/35 bg-[#FFF5F5] px-2.5 py-1 text-[11px] font-bold text-[#FF3B30] hover:bg-[#FF3B30] hover:text-white disabled:opacity-40"
+                                  disabled={isRevoked || !hasDeptAccess}
+                                  title={!hasDeptAccess ? deptHint : undefined}
+                                  className="inline-flex cursor-pointer items-center gap-1 rounded-full border border-[#FF3B30]/35 bg-[#FFF5F5] px-2.5 py-1 text-[11px] font-bold text-[#FF3B30] hover:bg-[#FF3B30] hover:text-white disabled:cursor-not-allowed disabled:opacity-40"
                                 >
                                   {t("console.revokeBtn")}
                                 </button>
@@ -1315,8 +1505,9 @@ export function DepartmentConsole({
                                     setShredTarget(rec);
                                     setShredError(null);
                                   }}
-                                  disabled={rec.is_shredded}
-                                  className="inline-flex cursor-pointer items-center gap-1 rounded-full border border-amber-300 bg-amber-50 px-2.5 py-1 text-[11px] font-bold text-amber-900 hover:bg-amber-100 disabled:opacity-40"
+                                  disabled={rec.is_shredded || !hasDeptAccess}
+                                  title={!hasDeptAccess ? deptHint : undefined}
+                                  className="inline-flex cursor-pointer items-center gap-1 rounded-full border border-amber-300 bg-amber-50 px-2.5 py-1 text-[11px] font-bold text-amber-900 hover:bg-amber-100 disabled:cursor-not-allowed disabled:opacity-40"
                                 >
                                   <Flame className="h-3 w-3" />
                                   {t("console.shredAction")}

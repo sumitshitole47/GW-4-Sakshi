@@ -2,6 +2,97 @@ export const API_BASE_URL = (
   process.env.NEXT_PUBLIC_API_URL?.trim() || "http://127.0.0.1:8000"
 ).replace(/\/+$/, "");
 
+export const OFFICER_SESSION_STORAGE_KEY = "sakshi_officer_session_v1";
+export const OFFICER_SESSION_CLEARED_EVENT = "sakshi-officer-session-cleared";
+
+export type OfficerRole = "DEPT_OFFICER" | "CHIEF_ADMIN";
+
+export interface OfficerProfile {
+  officer_id: string;
+  name: string;
+  title: string;
+  role: OfficerRole;
+  allowed_depts: string[];
+  bound_key_id: string;
+  is_synthetic?: boolean;
+}
+
+export interface DemoOfficerCard extends OfficerProfile {
+  demo_passcode: string;
+}
+
+export interface DemoOfficersResponse {
+  officers: DemoOfficerCard[];
+  count: number;
+  is_synthetic: boolean;
+}
+
+export interface OfficerLoginResponse {
+  token: string;
+  expires_at: number;
+  officer: OfficerProfile;
+}
+
+export interface OfficerSession {
+  token: string;
+  expires_at: number;
+  officer: OfficerProfile;
+}
+
+export function getStoredOfficerSession(): OfficerSession | null {
+  if (typeof window === "undefined") return null;
+  try {
+    const raw = window.sessionStorage.getItem(OFFICER_SESSION_STORAGE_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as Partial<OfficerSession>;
+    if (
+      !parsed ||
+      typeof parsed.token !== "string" ||
+      !parsed.token ||
+      typeof parsed.expires_at !== "number" ||
+      !parsed.officer ||
+      typeof parsed.officer.officer_id !== "string"
+    ) {
+      window.sessionStorage.removeItem(OFFICER_SESSION_STORAGE_KEY);
+      return null;
+    }
+    if (parsed.expires_at <= Math.floor(Date.now() / 1000)) {
+      window.sessionStorage.removeItem(OFFICER_SESSION_STORAGE_KEY);
+      return null;
+    }
+    return parsed as OfficerSession;
+  } catch {
+    return null;
+  }
+}
+
+function saveOfficerSession(session: OfficerSession): void {
+  if (typeof window === "undefined") return;
+  try {
+    window.sessionStorage.setItem(OFFICER_SESSION_STORAGE_KEY, JSON.stringify(session));
+  } catch {
+    // ignore storage errors
+  }
+}
+
+export function logoutOfficer(emitEvent = false): void {
+  if (typeof window === "undefined") return;
+  try {
+    window.sessionStorage.removeItem(OFFICER_SESSION_STORAGE_KEY);
+  } catch {
+    // ignore storage errors
+  }
+  if (emitEvent) {
+    window.dispatchEvent(new CustomEvent(OFFICER_SESSION_CLEARED_EVENT));
+  }
+}
+
+function getAuthHeaders(): Record<string, string> {
+  const session = getStoredOfficerSession();
+  if (!session) return {};
+  return { Authorization: `Bearer ${session.token}` };
+}
+
 // ---------------------------------------------------------------------------
 // Error Handling
 // ---------------------------------------------------------------------------
@@ -40,7 +131,8 @@ export function getFriendlyErrorMessage(err: unknown): string {
 async function request<T>(
   path: string,
   options: RequestInit = {},
-  params?: Record<string, string | number | undefined | null>
+  params?: Record<string, string | number | undefined | null>,
+  requireAuth = false
 ): Promise<T> {
   const url = new URL(path, API_BASE_URL);
   if (params) {
@@ -57,6 +149,7 @@ async function request<T>(
       ...options,
       headers: {
         ...(options.body !== undefined ? { "Content-Type": "application/json" } : {}),
+        ...(requireAuth ? getAuthHeaders() : {}),
         ...(options.headers ?? {}),
       },
       cache: "no-store",
@@ -85,6 +178,10 @@ async function request<T>(
       } catch {
         // ignore body read error
       }
+    }
+    if (requireAuth && res.status === 401) {
+      logoutOfficer(true);
+      detail = "Session expired or unauthorized. Please sign in again.";
     }
     throw new ApiError(detail, res.status, detail, false);
   }
@@ -473,6 +570,30 @@ export interface FederationAnchorResponse {
 // ---------------------------------------------------------------------------
 // API Client Functions (using query-param aliases for record_id safety)
 // ---------------------------------------------------------------------------
+export async function getDemoOfficers(): Promise<DemoOfficersResponse> {
+  return request<DemoOfficersResponse>("/api/auth/demo-officers");
+}
+
+export async function loginOfficer(
+  officer_id: string,
+  passcode: string
+): Promise<OfficerLoginResponse> {
+  const res = await request<OfficerLoginResponse>("/api/auth/login", {
+    method: "POST",
+    body: JSON.stringify({ officer_id, passcode }),
+  });
+  saveOfficerSession({
+    token: res.token,
+    expires_at: res.expires_at,
+    officer: res.officer,
+  });
+  return res;
+}
+
+export async function getCurrentOfficer(): Promise<OfficerProfile> {
+  return request<OfficerProfile>("/api/auth/me", {}, undefined, true);
+}
+
 export async function getHealth(): Promise<HealthResponse> {
   return request<HealthResponse>("/api/health");
 }
@@ -482,17 +603,27 @@ export async function getKeys(entity?: string): Promise<KeysResponse> {
 }
 
 export async function rotateKey(body: RotateKeyRequest): Promise<RotateKeyResponse> {
-  return request<RotateKeyResponse>("/api/keys/rotate", {
-    method: "POST",
-    body: JSON.stringify(body),
-  });
+  return request<RotateKeyResponse>(
+    "/api/keys/rotate",
+    {
+      method: "POST",
+      body: JSON.stringify(body),
+    },
+    undefined,
+    true
+  );
 }
 
 export async function revokeKey(body: RevokeKeyRequest): Promise<RevokeKeyResponse> {
-  return request<RevokeKeyResponse>("/api/keys/revoke", {
-    method: "POST",
-    body: JSON.stringify(body),
-  });
+  return request<RevokeKeyResponse>(
+    "/api/keys/revoke",
+    {
+      method: "POST",
+      body: JSON.stringify(body),
+    },
+    undefined,
+    true
+  );
 }
 
 export async function getRecords(dept?: string): Promise<RecordsListResponse> {
@@ -517,10 +648,15 @@ export async function getRecordProof(
 export async function issueRecord(
   body: IssueRecordRequest
 ): Promise<RecordMutationResponse> {
-  return request<RecordMutationResponse>("/api/records/issue", {
-    method: "POST",
-    body: JSON.stringify(body),
-  });
+  return request<RecordMutationResponse>(
+    "/api/records/issue",
+    {
+      method: "POST",
+      body: JSON.stringify(body),
+    },
+    undefined,
+    true
+  );
 }
 
 export async function correctRecord(
@@ -537,7 +673,8 @@ export async function correctRecord(
     {
       record_id: recordId,
       dept: body.dept ?? dept,
-    }
+    },
+    true
   );
 }
 
@@ -555,7 +692,8 @@ export async function revokeRecord(
     {
       record_id: recordId,
       dept: body.dept ?? dept,
-    }
+    },
+    true
   );
 }
 
@@ -575,7 +713,8 @@ export async function shredRecord(
       record_id: recordId,
       dept: body.dept ?? dept,
       version: body.version ?? version,
-    }
+    },
+    true
   );
 }
 

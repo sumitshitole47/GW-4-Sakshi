@@ -51,6 +51,13 @@ def client_and_db(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[t
     isolated_engine.db.close()
 
 
+def _login_headers(client: TestClient, officer_id: str, passcode: str) -> dict[str, str]:
+    resp = client.post("/api/auth/login", json={"officer_id": officer_id, "passcode": passcode})
+    assert resp.status_code == 200, resp.text
+    token = resp.json()["token"]
+    return {"Authorization": f"Bearer {token}"}
+
+
 def test_1_seeded_records_have_zero_pii_in_public_log(client_and_db: tuple[TestClient, Path]) -> None:
     client, db_path = client_and_db
 
@@ -81,9 +88,11 @@ def test_1_seeded_records_have_zero_pii_in_public_log(client_and_db: tuple[TestC
 
 def test_2_issue_proof_and_online_verify_smt_latest(client_and_db: tuple[TestClient, Path]) -> None:
     client, _ = client_and_db
+    headers = _login_headers(client, "MH-REV-01", "sakshi-rev-2027")
 
     issue = client.post(
         "/api/records/issue",
+        headers=headers,
         json={
             "dept": "REV-LAND",
             "record_id": "7-12/TEST/2026/9001",
@@ -131,16 +140,19 @@ def test_2_issue_proof_and_online_verify_smt_latest(client_and_db: tuple[TestCli
 
 def test_3_correct_v2_and_revoke_v3_lifecycle(client_and_db: tuple[TestClient, Path]) -> None:
     client, _ = client_and_db
+    headers = _login_headers(client, "MH-REV-01", "sakshi-rev-2027")
 
     rid = "7-12/LIFE/2026/3001"
     r1 = client.post(
         "/api/records/issue",
+        headers=headers,
         json={"dept": "REV-LAND", "record_id": rid, "fields": {"owner_name": "Kiran More (Synthetic)", "area": "1.0"}},
     )
     assert r1.status_code == 201
 
     r2 = client.post(
         f"/api/records/{rid}/correct",
+        headers=headers,
         json={"dept": "REV-LAND", "fields": {"owner_name": "Kiran More (Synthetic)", "area": "1.2"}},
     )
     assert r2.status_code == 200
@@ -149,6 +161,7 @@ def test_3_correct_v2_and_revoke_v3_lifecycle(client_and_db: tuple[TestClient, P
 
     r3 = client.post(
         f"/api/records/{rid}/revoke",
+        headers=headers,
         json={"dept": "REV-LAND", "reason": "Duplicate survey order"},
     )
     assert r3.status_code == 200
@@ -214,9 +227,10 @@ def test_4_selective_disclosure_reveals_chosen_and_rejects_tamper(client_and_db:
 
 def test_5_crypto_shredding_erases_dek_but_merkle_proof_valid(client_and_db: tuple[TestClient, Path]) -> None:
     client, db_path = client_and_db
+    headers = _login_headers(client, "MH-MUN-01", "sakshi-mun-2027")
 
     rid = "CERT/PMC/2026/4410"
-    shred_resp = client.post(f"/api/records/{rid}/shred")
+    shred_resp = client.post(f"/api/records/{rid}/shred", headers=headers)
     assert shred_resp.status_code == 200
     s = shred_resp.json()
     assert s["is_shredded"] is True
@@ -258,10 +272,12 @@ def test_6_key_rotation_revocation_preserves_history_and_catches_forgery(
     client_and_db: tuple[TestClient, Path]
 ) -> None:
     client, _ = client_and_db
+    headers = _login_headers(client, "MH-ADMIN-01", "sakshi-admin-2027")
 
     # Rotate & revoke old key for REV-LAND
     rot = client.post(
         "/api/keys/rotate",
+        headers=headers,
         json={
             "dept": "REV-LAND",
             "new_key_id": "mh-rev-land-key-2",
@@ -384,3 +400,83 @@ def test_qr_png_and_keys_never_expose_private_keys(client_and_db: tuple[TestClie
         lower_keys = {k.lower() for k in key_entry.keys()}
         assert lower_keys.isdisjoint(forbidden_fields), f"Private key field leaked: {lower_keys & forbidden_fields}"
         assert "public_key_hex" in key_entry or "pub_hex" in key_entry
+
+
+def test_rbac_auth_lifecycle_and_dept_isolation(client_and_db: tuple[TestClient, Path]) -> None:
+    client, _ = client_and_db
+
+    # Demo officers list is public
+    demo = client.get("/api/auth/demo-officers")
+    assert demo.status_code == 200
+    assert demo.json()["count"] == 5
+
+    # Wrong passcode rejected
+    bad_login = client.post("/api/auth/login", json={"officer_id": "MH-REV-01", "passcode": "wrong-pass"})
+    assert bad_login.status_code == 401
+
+    # Unauthenticated write endpoints return 401
+    unauth_issue = client.post(
+        "/api/records/issue",
+        json={"dept": "REV-LAND", "record_id": "7-12/NOAUTH/1", "fields": {"owner_name": "Test"}},
+    )
+    assert unauth_issue.status_code == 401
+    assert client.post("/api/record/shred", params={"record_id": "CERT/PMC/2026/4410"}).status_code == 401
+    assert client.post("/api/keys/rotate", json={"dept": "REV-LAND", "new_key_id": "mh-rev-x"}).status_code == 401
+    assert client.get("/api/auth/me").status_code == 401
+
+    # Revenue officer (REV-LAND) session
+    rev_headers = _login_headers(client, "MH-REV-01", "sakshi-rev-2027")
+    me = client.get("/api/auth/me", headers=rev_headers)
+    assert me.status_code == 200
+    assert me.json()["officer_id"] == "MH-REV-01"
+    assert me.json()["allowed_depts"] == ["REV-LAND"]
+
+    # Cross-department write is rejected with 403
+    forbidden_issue = client.post(
+        "/api/records/issue",
+        headers=rev_headers,
+        json={"dept": "RTI-REPLY", "record_id": "RTI/FORBIDDEN/1", "fields": {"subject": "Unauthorized"}},
+    )
+    assert forbidden_issue.status_code == 403
+
+    # Cross-department record shred/correct/revoke rejected even via alias
+    forbidden_shred = client.post(
+        "/api/record/shred",
+        headers=rev_headers,
+        params={"record_id": "CERT/PMC/2026/4410"},
+    )
+    assert forbidden_shred.status_code == 403
+
+    # Same-department write succeeds
+    ok_issue = client.post(
+        "/api/records/issue",
+        headers=rev_headers,
+        json={"dept": "REV-LAND", "record_id": "7-12/RBAC/2026/1", "fields": {"owner_name": "RBAC Check (Synthetic)"}},
+    )
+    assert ok_issue.status_code == 201
+
+    # Non-admin cannot rotate LOG: key
+    forbidden_log_key = client.post(
+        "/api/keys/rotate",
+        headers=rev_headers,
+        json={"dept": "LOG:sakshi.in/mh-revenue", "new_key_id": "mh-log-key-2"},
+    )
+    assert forbidden_log_key.status_code == 403
+
+    # Chief Admin can issue across all 4 departments and rotate department keys
+    admin_headers = _login_headers(client, "MH-ADMIN-01", "sakshi-admin-2027")
+    for idx, dept in enumerate(["REV-LAND", "RTI-REPLY", "MUN-CERT", "TENDER-PWD"]):
+        r = client.post(
+            "/api/records/issue",
+            headers=admin_headers,
+            json={"dept": dept, "record_id": f"ADMIN/{dept}/{idx}", "fields": {"note": "Admin synthetic"}},
+        )
+        assert r.status_code == 201, f"{dept}: {r.text}"
+
+    admin_rot = client.post(
+        "/api/keys/rotate",
+        headers=admin_headers,
+        json={"dept": "RTI-REPLY", "new_key_id": "mh-rti-reply-key-2", "revoke_old": False},
+    )
+    assert admin_rot.status_code == 200
+

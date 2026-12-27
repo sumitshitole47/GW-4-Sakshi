@@ -12,11 +12,18 @@ import os
 from typing import Any, Dict, List, Literal, Optional
 
 import qrcode
-from fastapi import FastAPI, HTTPException, Query, Request
+from fastapi import Depends, FastAPI, HTTPException, Query, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse, Response
 from pydantic import BaseModel, Field
 
+from api.auth import (
+    assert_dept_access,
+    authenticate_officer,
+    get_current_officer,
+    list_demo_officers,
+    require_admin,
+)
 from storage import SakshiEngine
 from tests.bench import run_benchmark
 from tests.fuzz_attacks import run_suite
@@ -80,6 +87,11 @@ async def _unhandled_error_handler(_: Request, __: Exception) -> JSONResponse:
 # ---------------------------------------------------------------------------
 # Pydantic Models
 # ---------------------------------------------------------------------------
+class OfficerLoginRequest(BaseModel):
+    officer_id: str = Field(..., min_length=1, examples=["MH-REV-01"])
+    passcode: str = Field(..., min_length=1)
+
+
 class IssueRecordRequest(BaseModel):
     dept: str = Field(..., min_length=1, examples=["REV-LAND"])
     record_id: str = Field(..., min_length=1, examples=["7-12/PUNE/2026/9001"])
@@ -177,8 +189,24 @@ class BenchmarkRequest(BaseModel):
 
 
 # ---------------------------------------------------------------------------
-# Health & Keys
+# Simulated Parichay / DSC Officer Auth & Health & Keys
 # ---------------------------------------------------------------------------
+@app.get("/api/auth/demo-officers")
+def get_demo_officers() -> Dict[str, Any]:
+    officers = list_demo_officers()
+    return {"officers": officers, "count": len(officers), "is_synthetic": True}
+
+
+@app.post("/api/auth/login")
+def post_auth_login(body: OfficerLoginRequest) -> Dict[str, Any]:
+    return authenticate_officer(body.officer_id, body.passcode)
+
+
+@app.get("/api/auth/me")
+def get_auth_me(officer: Dict[str, Any] = Depends(get_current_officer)) -> Dict[str, Any]:
+    return officer
+
+
 @app.get("/api/health")
 def get_health() -> Dict[str, Any]:
     return engine.health()
@@ -191,7 +219,14 @@ def get_keys(entity: Optional[str] = Query(default=None)) -> Dict[str, Any]:
 
 
 @app.post("/api/keys/rotate")
-def post_rotate_key(body: RotateKeyRequest) -> Dict[str, Any]:
+def post_rotate_key(
+    body: RotateKeyRequest,
+    officer: Dict[str, Any] = Depends(get_current_officer),
+) -> Dict[str, Any]:
+    if body.dept.startswith("LOG:"):
+        require_admin(officer)
+    else:
+        assert_dept_access(officer, body.dept)
     return engine.rotate_key(
         dept=body.dept,
         new_key_id=body.new_key_id,
@@ -201,7 +236,14 @@ def post_rotate_key(body: RotateKeyRequest) -> Dict[str, Any]:
 
 
 @app.post("/api/keys/revoke")
-def post_revoke_key(body: RevokeKeyRequest) -> Dict[str, Any]:
+def post_revoke_key(
+    body: RevokeKeyRequest,
+    officer: Dict[str, Any] = Depends(get_current_officer),
+) -> Dict[str, Any]:
+    if body.dept.startswith("LOG:"):
+        require_admin(officer)
+    else:
+        assert_dept_access(officer, body.dept)
     return engine.revoke_key(
         dept=body.dept,
         key_id=body.key_id,
@@ -228,7 +270,11 @@ def get_record_proof_query(
 
 
 @app.post("/api/records/issue", status_code=201)
-def post_issue_record(body: IssueRecordRequest) -> Dict[str, Any]:
+def post_issue_record(
+    body: IssueRecordRequest,
+    officer: Dict[str, Any] = Depends(get_current_officer),
+) -> Dict[str, Any]:
+    assert_dept_access(officer, body.dept)
     str_fields = {str(k): str(v) for k, v in body.fields.items()}
     return engine.issue_record(
         dept=body.dept,
@@ -254,12 +300,15 @@ def post_correct_record_query(
     body: CorrectRecordRequest,
     record_id: str = Query(..., min_length=1),
     dept: Optional[str] = Query(default=None),
+    officer: Dict[str, Any] = Depends(get_current_officer),
 ) -> Dict[str, Any]:
+    _, resolved_dept = engine.resolve_record_location(record_id, body.dept or dept)
+    assert_dept_access(officer, resolved_dept)
     str_fields = {str(k): str(v) for k, v in body.fields.items()}
     return engine.correct_record(
         record_id=record_id,
         fields=str_fields,
-        dept=body.dept or dept,
+        dept=resolved_dept,
         issued_at=body.issued_at,
     )
 
@@ -269,12 +318,15 @@ def post_revoke_record_query(
     record_id: str = Query(..., min_length=1),
     dept: Optional[str] = Query(default=None),
     body: Optional[RevokeRecordRequest] = None,
+    officer: Dict[str, Any] = Depends(get_current_officer),
 ) -> Dict[str, Any]:
     req = body or RevokeRecordRequest()
+    _, resolved_dept = engine.resolve_record_location(record_id, req.dept or dept)
+    assert_dept_access(officer, resolved_dept)
     return engine.revoke_record(
         record_id=record_id,
         reason=req.reason,
-        dept=req.dept or dept,
+        dept=resolved_dept,
         issued_at=req.issued_at,
     )
 
@@ -299,11 +351,14 @@ def post_shred_record_query(
     dept: Optional[str] = Query(default=None),
     version: Optional[int] = Query(default=None),
     body: Optional[ShredRecordRequest] = None,
+    officer: Dict[str, Any] = Depends(get_current_officer),
 ) -> Dict[str, Any]:
     req = body or ShredRecordRequest()
+    _, resolved_dept = engine.resolve_record_location(record_id, req.dept or dept)
+    assert_dept_access(officer, resolved_dept)
     return engine.shred_record(
         record_id=record_id,
-        dept=req.dept or dept,
+        dept=resolved_dept,
         version=req.version if req.version is not None else version,
     )
 
@@ -325,12 +380,15 @@ def post_correct_record(
     record_id: str,
     body: CorrectRecordRequest,
     dept: Optional[str] = Query(default=None),
+    officer: Dict[str, Any] = Depends(get_current_officer),
 ) -> Dict[str, Any]:
+    _, resolved_dept = engine.resolve_record_location(record_id, body.dept or dept)
+    assert_dept_access(officer, resolved_dept)
     str_fields = {str(k): str(v) for k, v in body.fields.items()}
     return engine.correct_record(
         record_id=record_id,
         fields=str_fields,
-        dept=body.dept or dept,
+        dept=resolved_dept,
         issued_at=body.issued_at,
     )
 
@@ -340,12 +398,15 @@ def post_revoke_record(
     record_id: str,
     dept: Optional[str] = Query(default=None),
     body: Optional[RevokeRecordRequest] = None,
+    officer: Dict[str, Any] = Depends(get_current_officer),
 ) -> Dict[str, Any]:
     req = body or RevokeRecordRequest()
+    _, resolved_dept = engine.resolve_record_location(record_id, req.dept or dept)
+    assert_dept_access(officer, resolved_dept)
     return engine.revoke_record(
         record_id=record_id,
         reason=req.reason,
-        dept=req.dept or dept,
+        dept=resolved_dept,
         issued_at=req.issued_at,
     )
 
@@ -370,11 +431,14 @@ def post_shred_record(
     dept: Optional[str] = Query(default=None),
     version: Optional[int] = Query(default=None),
     body: Optional[ShredRecordRequest] = None,
+    officer: Dict[str, Any] = Depends(get_current_officer),
 ) -> Dict[str, Any]:
     req = body or ShredRecordRequest()
+    _, resolved_dept = engine.resolve_record_location(record_id, req.dept or dept)
+    assert_dept_access(officer, resolved_dept)
     return engine.shred_record(
         record_id=record_id,
-        dept=req.dept or dept,
+        dept=resolved_dept,
         version=req.version if req.version is not None else version,
     )
 
