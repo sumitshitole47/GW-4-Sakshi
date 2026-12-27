@@ -1,0 +1,476 @@
+"""
+SAKSHI (साक्षी) FastAPI Backend.
+
+Exposes the transparency log, citizen proofs, selective disclosure,
+DPDP crypto-shredding, key lifecycle, independent monitor, QR-gossip,
+cross-state federation, red-team lab, and live RFC 6962 benchmark APIs.
+"""
+from __future__ import annotations
+
+import io
+import os
+from typing import Any, Dict, List, Literal, Optional
+
+import qrcode
+from fastapi import FastAPI, HTTPException, Query, Request
+from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import JSONResponse, Response
+from pydantic import BaseModel, Field
+
+from storage import SakshiEngine
+from tests.bench import run_benchmark
+from tests.fuzz_attacks import run_suite
+
+# ---------------------------------------------------------------------------
+# App & CORS
+# ---------------------------------------------------------------------------
+app = FastAPI(
+    title="SAKSHI Bharat Trust Log API",
+    version="2.0.0",
+    description="Zero-PII verifiable transparency log for public records (GDG DIT x INCURSION 2027).",
+)
+
+_raw_cors_origins = os.getenv(
+    "CORS_ORIGINS",
+    "http://localhost:3000,http://127.0.0.1:3000",
+)
+_parsed_cors_origins = [
+    origin.strip() for origin in _raw_cors_origins.split(",") if origin.strip()
+]
+if _raw_cors_origins.strip() == "*" or "*" in _parsed_cors_origins:
+    _cors_allow_origins = ["*"]
+    _cors_allow_credentials = False
+else:
+    _cors_allow_origins = _parsed_cors_origins or [
+        "http://localhost:3000",
+        "http://127.0.0.1:3000",
+    ]
+    _cors_allow_credentials = True
+
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=_cors_allow_origins,
+    allow_credentials=_cors_allow_credentials,
+    allow_methods=["*"],
+    allow_headers=["*"],
+)
+
+engine = SakshiEngine()
+
+
+# ---------------------------------------------------------------------------
+# Safe Global Error Handlers (never leak Python tracebacks or secrets)
+# ---------------------------------------------------------------------------
+@app.exception_handler(KeyError)
+async def _key_error_handler(_: Request, exc: KeyError) -> JSONResponse:
+    msg = exc.args[0] if exc.args else "Resource not found"
+    return JSONResponse(status_code=404, content={"detail": str(msg)})
+
+
+@app.exception_handler(ValueError)
+async def _value_error_handler(_: Request, exc: ValueError) -> JSONResponse:
+    return JSONResponse(status_code=400, content={"detail": str(exc)})
+
+
+@app.exception_handler(Exception)
+async def _unhandled_error_handler(_: Request, __: Exception) -> JSONResponse:
+    return JSONResponse(status_code=500, content={"detail": "Internal server error"})
+
+
+# ---------------------------------------------------------------------------
+# Pydantic Models
+# ---------------------------------------------------------------------------
+class IssueRecordRequest(BaseModel):
+    dept: str = Field(..., min_length=1, examples=["REV-LAND"])
+    record_id: str = Field(..., min_length=1, examples=["7-12/PUNE/2026/9001"])
+    fields: Dict[str, Any] = Field(..., min_length=1)
+    issued_at: Optional[int] = None
+
+
+class CorrectRecordRequest(BaseModel):
+    fields: Dict[str, Any] = Field(..., min_length=1)
+    dept: Optional[str] = None
+    issued_at: Optional[int] = None
+
+
+class RevokeRecordRequest(BaseModel):
+    reason: str = Field(default="Revoked by issuing authority", min_length=1)
+    dept: Optional[str] = None
+    issued_at: Optional[int] = None
+
+
+class DisclosureRequest(BaseModel):
+    reveal_keys: List[str] = Field(..., min_length=1)
+    dept: Optional[str] = None
+    version: Optional[int] = None
+
+
+class VerifyDisclosureRequest(BaseModel):
+    bundle: Dict[str, Any]
+    record_commit: Optional[str] = None
+    expected_record_commit: Optional[str] = None
+
+
+class ShredRecordRequest(BaseModel):
+    dept: Optional[str] = None
+    version: Optional[int] = None
+
+
+class OnlineVerifyRequest(BaseModel):
+    record_id: str = Field(..., min_length=1)
+    dept: Optional[str] = None
+    version: Optional[int] = None
+    entry_json: Optional[str] = None
+    leaf_index: Optional[int] = None
+
+
+class RotateKeyRequest(BaseModel):
+    dept: str = Field(..., min_length=1)
+    new_key_id: str = Field(..., min_length=1)
+    revoke_old: bool = False
+    reason: str = "Scheduled key rotation"
+
+
+class RevokeKeyRequest(BaseModel):
+    dept: str = Field(..., min_length=1)
+    key_id: str = Field(..., min_length=1)
+    reason: str = "Key compromised"
+
+
+class MonitorAuditRequest(BaseModel):
+    origin: Optional[str] = None
+
+
+class GossipCompareRequest(BaseModel):
+    qr_a: str = Field(..., min_length=1)
+    qr_b: str = Field(..., min_length=1)
+    fetch_consistency: bool = True
+
+
+class FederationAnchorRequest(BaseModel):
+    direction: Literal["mh_to_ka", "ka_to_mh"] = "mh_to_ka"
+
+
+AttackType = Literal[
+    "backdate_entry",
+    "modify_content",
+    "delete_record",
+    "reorder_records",
+    "post_revocation_forgery",
+    "split_view_fork",
+]
+
+
+class RedTeamAttackRequest(BaseModel):
+    attack_type: AttackType
+    target_record_id: Optional[str] = None
+
+
+class FuzzRequest(BaseModel):
+    trials: int = Field(default=320, ge=16, le=1600)
+    honest_trials: int = Field(default=80, ge=10, le=400)
+
+
+class BenchmarkRequest(BaseModel):
+    records: int = Field(default=100_000, ge=100, le=250_000)
+    probes: int = Field(default=500, ge=10, le=2_000)
+
+
+# ---------------------------------------------------------------------------
+# Health & Keys
+# ---------------------------------------------------------------------------
+@app.get("/api/health")
+def get_health() -> Dict[str, Any]:
+    return engine.health()
+
+
+@app.get("/api/keys")
+def get_keys(entity: Optional[str] = Query(default=None)) -> Dict[str, Any]:
+    keys = engine.list_keys(entity=entity)
+    return {"keys": keys, "count": len(keys)}
+
+
+@app.post("/api/keys/rotate")
+def post_rotate_key(body: RotateKeyRequest) -> Dict[str, Any]:
+    return engine.rotate_key(
+        dept=body.dept,
+        new_key_id=body.new_key_id,
+        revoke_old=body.revoke_old,
+        reason=body.reason,
+    )
+
+
+@app.post("/api/keys/revoke")
+def post_revoke_key(body: RevokeKeyRequest) -> Dict[str, Any]:
+    return engine.revoke_key(
+        dept=body.dept,
+        key_id=body.key_id,
+        reason=body.reason,
+    )
+
+
+# ---------------------------------------------------------------------------
+# Records — Static Routes & Query-Param Aliases FIRST
+# ---------------------------------------------------------------------------
+@app.get("/api/records")
+def list_records(dept: Optional[str] = Query(default=None)) -> Dict[str, Any]:
+    records = engine.list_records(dept=dept)
+    return {"records": records, "count": len(records)}
+
+
+@app.get("/api/record/proof")
+def get_record_proof_query(
+    record_id: str = Query(..., min_length=1),
+    dept: Optional[str] = Query(default=None),
+    version: Optional[int] = Query(default=None),
+) -> Dict[str, Any]:
+    return engine.get_record_proof(record_id=record_id, dept=dept, version=version)
+
+
+@app.post("/api/records/issue", status_code=201)
+def post_issue_record(body: IssueRecordRequest) -> Dict[str, Any]:
+    str_fields = {str(k): str(v) for k, v in body.fields.items()}
+    return engine.issue_record(
+        dept=body.dept,
+        record_id=body.record_id,
+        fields=str_fields,
+        issued_at=body.issued_at,
+    )
+
+
+@app.post("/api/records/verify-disclosure")
+def post_verify_disclosure(body: VerifyDisclosureRequest) -> Dict[str, Any]:
+    expected = body.expected_record_commit or body.record_commit
+    if not expected:
+        raise HTTPException(
+            status_code=400,
+            detail="Either 'record_commit' or 'expected_record_commit' is required.",
+        )
+    return engine.verify_disclosure(bundle=body.bundle, expected_record_commit=expected)
+
+
+@app.post("/api/record/correct")
+def post_correct_record_query(
+    body: CorrectRecordRequest,
+    record_id: str = Query(..., min_length=1),
+    dept: Optional[str] = Query(default=None),
+) -> Dict[str, Any]:
+    str_fields = {str(k): str(v) for k, v in body.fields.items()}
+    return engine.correct_record(
+        record_id=record_id,
+        fields=str_fields,
+        dept=body.dept or dept,
+        issued_at=body.issued_at,
+    )
+
+
+@app.post("/api/record/revoke")
+def post_revoke_record_query(
+    record_id: str = Query(..., min_length=1),
+    dept: Optional[str] = Query(default=None),
+    body: Optional[RevokeRecordRequest] = None,
+) -> Dict[str, Any]:
+    req = body or RevokeRecordRequest()
+    return engine.revoke_record(
+        record_id=record_id,
+        reason=req.reason,
+        dept=req.dept or dept,
+        issued_at=req.issued_at,
+    )
+
+
+@app.post("/api/record/disclosure")
+def post_disclosure_query(
+    body: DisclosureRequest,
+    record_id: str = Query(..., min_length=1),
+    dept: Optional[str] = Query(default=None),
+) -> Dict[str, Any]:
+    return engine.create_disclosure(
+        record_id=record_id,
+        reveal_keys=body.reveal_keys,
+        dept=body.dept or dept,
+        version=body.version,
+    )
+
+
+@app.post("/api/record/shred")
+def post_shred_record_query(
+    record_id: str = Query(..., min_length=1),
+    dept: Optional[str] = Query(default=None),
+    version: Optional[int] = Query(default=None),
+    body: Optional[ShredRecordRequest] = None,
+) -> Dict[str, Any]:
+    req = body or ShredRecordRequest()
+    return engine.shred_record(
+        record_id=record_id,
+        dept=req.dept or dept,
+        version=req.version if req.version is not None else version,
+    )
+
+
+# ---------------------------------------------------------------------------
+# Records — Path-Param Routes ({record_id:path} supports slashes like 7-12/PUNE/2026/0042)
+# ---------------------------------------------------------------------------
+@app.get("/api/records/{record_id:path}/proof")
+def get_record_proof(
+    record_id: str,
+    dept: Optional[str] = Query(default=None),
+    version: Optional[int] = Query(default=None),
+) -> Dict[str, Any]:
+    return engine.get_record_proof(record_id=record_id, dept=dept, version=version)
+
+
+@app.post("/api/records/{record_id:path}/correct")
+def post_correct_record(
+    record_id: str,
+    body: CorrectRecordRequest,
+    dept: Optional[str] = Query(default=None),
+) -> Dict[str, Any]:
+    str_fields = {str(k): str(v) for k, v in body.fields.items()}
+    return engine.correct_record(
+        record_id=record_id,
+        fields=str_fields,
+        dept=body.dept or dept,
+        issued_at=body.issued_at,
+    )
+
+
+@app.post("/api/records/{record_id:path}/revoke")
+def post_revoke_record(
+    record_id: str,
+    dept: Optional[str] = Query(default=None),
+    body: Optional[RevokeRecordRequest] = None,
+) -> Dict[str, Any]:
+    req = body or RevokeRecordRequest()
+    return engine.revoke_record(
+        record_id=record_id,
+        reason=req.reason,
+        dept=req.dept or dept,
+        issued_at=req.issued_at,
+    )
+
+
+@app.post("/api/records/{record_id:path}/disclosure")
+def post_create_disclosure(
+    record_id: str,
+    body: DisclosureRequest,
+    dept: Optional[str] = Query(default=None),
+) -> Dict[str, Any]:
+    return engine.create_disclosure(
+        record_id=record_id,
+        reveal_keys=body.reveal_keys,
+        dept=body.dept or dept,
+        version=body.version,
+    )
+
+
+@app.post("/api/records/{record_id:path}/shred")
+def post_shred_record(
+    record_id: str,
+    dept: Optional[str] = Query(default=None),
+    version: Optional[int] = Query(default=None),
+    body: Optional[ShredRecordRequest] = None,
+) -> Dict[str, Any]:
+    req = body or ShredRecordRequest()
+    return engine.shred_record(
+        record_id=record_id,
+        dept=req.dept or dept,
+        version=req.version if req.version is not None else version,
+    )
+
+
+# ---------------------------------------------------------------------------
+# Online Verification, Monitor, QR-Gossip & Federation
+# ---------------------------------------------------------------------------
+@app.post("/api/verify/online")
+def post_verify_online(body: OnlineVerifyRequest) -> Dict[str, Any]:
+    return engine.verify_online(
+        record_id=body.record_id,
+        dept=body.dept,
+        version=body.version,
+        entry_json=body.entry_json,
+        leaf_index=body.leaf_index,
+    )
+
+
+@app.get("/api/monitor/status")
+def get_monitor_status(origin: Optional[str] = Query(default=None)) -> Dict[str, Any]:
+    return engine.get_monitor_status(origin=origin)
+
+
+@app.post("/api/monitor/audit")
+def post_monitor_audit(
+    origin: Optional[str] = Query(default=None),
+    body: Optional[MonitorAuditRequest] = None,
+) -> Dict[str, Any]:
+    target = (body.origin if body and body.origin else None) or origin
+    return engine.run_monitor_audit(origin=target)
+
+
+@app.post("/api/gossip/compare")
+def post_gossip_compare(body: GossipCompareRequest) -> Dict[str, Any]:
+    return engine.gossip_compare(
+        qr_a=body.qr_a,
+        qr_b=body.qr_b,
+        fetch_consistency=body.fetch_consistency,
+    )
+
+
+@app.get("/api/federation/status")
+def get_federation_status() -> Dict[str, Any]:
+    return engine.get_federation_status()
+
+
+@app.post("/api/federation/anchor")
+def post_federation_anchor(
+    body: Optional[FederationAnchorRequest] = None,
+) -> Dict[str, Any]:
+    req = body or FederationAnchorRequest()
+    return engine.anchor_federation(direction=req.direction)
+
+
+# ---------------------------------------------------------------------------
+# Judge Red-Team Lab & Scale Benchmark
+# ---------------------------------------------------------------------------
+@app.post("/api/redteam/attack")
+def post_redteam_attack(body: RedTeamAttackRequest) -> Dict[str, Any]:
+    return engine.run_redteam_attack(
+        attack_type=body.attack_type,
+        target_record_id=body.target_record_id,
+    )
+
+
+@app.post("/api/redteam/restore")
+def post_redteam_restore() -> Dict[str, Any]:
+    return engine.restore_clean_state()
+
+
+@app.post("/api/redteam/fuzz")
+def post_redteam_fuzz(body: Optional[FuzzRequest] = None) -> Dict[str, Any]:
+    req = body or FuzzRequest()
+    return run_suite(attack_trials=req.trials, honest_trials=req.honest_trials)
+
+
+@app.post("/api/benchmark/run")
+def post_benchmark_run(body: Optional[BenchmarkRequest] = None) -> Dict[str, Any]:
+    req = body or BenchmarkRequest()
+    return run_benchmark(n=req.records, probes=req.probes)
+
+
+# ---------------------------------------------------------------------------
+# QR Code PNG Helper
+# ---------------------------------------------------------------------------
+@app.get("/api/qr")
+def get_qr_png(payload: str = Query(..., min_length=1, max_length=2048)) -> Response:
+    qr = qrcode.QRCode(
+        version=None,
+        error_correction=qrcode.constants.ERROR_CORRECT_M,
+        box_size=8,
+        border=2,
+    )
+    qr.add_data(payload)
+    qr.make(fit=True)
+    img = qr.make_image(fill_color="#0F172A", back_color="#FFFFFF")
+    buf = io.BytesIO()
+    img.save(buf, format="PNG")
+    return Response(content=buf.getvalue(), media_type="image/png")

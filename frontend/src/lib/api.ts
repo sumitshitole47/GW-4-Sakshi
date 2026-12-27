@@ -1,0 +1,830 @@
+export const API_BASE_URL = (
+  process.env.NEXT_PUBLIC_API_URL?.trim() || "http://127.0.0.1:8000"
+).replace(/\/+$/, "");
+
+// ---------------------------------------------------------------------------
+// Error Handling
+// ---------------------------------------------------------------------------
+export class ApiError extends Error {
+  status: number;
+  detail: string;
+  isNetworkError: boolean;
+
+  constructor(
+    message: string,
+    status: number = 0,
+    detail?: string,
+    isNetworkError: boolean = false
+  ) {
+    super(message);
+    this.name = "ApiError";
+    this.status = status;
+    this.detail = detail ?? message;
+    this.isNetworkError = isNetworkError;
+  }
+}
+
+export function getFriendlyErrorMessage(err: unknown): string {
+  if (err instanceof ApiError) {
+    if (err.isNetworkError) {
+      return `Unable to reach the SAKSHI backend at ${API_BASE_URL}. Please ensure the FastAPI server is running.`;
+    }
+    return err.detail || err.message;
+  }
+  if (err instanceof Error) {
+    return err.message;
+  }
+  return "An unexpected error occurred.";
+}
+
+async function request<T>(
+  path: string,
+  options: RequestInit = {},
+  params?: Record<string, string | number | undefined | null>
+): Promise<T> {
+  const url = new URL(path, API_BASE_URL);
+  if (params) {
+    for (const [k, v] of Object.entries(params)) {
+      if (v !== undefined && v !== null && v !== "") {
+        url.searchParams.set(k, String(v));
+      }
+    }
+  }
+
+  let res: Response;
+  try {
+    res = await fetch(url.toString(), {
+      ...options,
+      headers: {
+        ...(options.body !== undefined ? { "Content-Type": "application/json" } : {}),
+        ...(options.headers ?? {}),
+      },
+      cache: "no-store",
+    });
+  } catch (err) {
+    const msg =
+      err instanceof Error
+        ? `Network error contacting ${API_BASE_URL}: ${err.message}`
+        : `Unable to reach backend at ${API_BASE_URL}`;
+    throw new ApiError(msg, 0, msg, true);
+  }
+
+  if (!res.ok) {
+    let detail = `Request failed with status ${res.status}`;
+    try {
+      const data = await res.json();
+      if (data && typeof data.detail === "string") {
+        detail = data.detail;
+      } else if (data && data.detail !== undefined) {
+        detail = JSON.stringify(data.detail);
+      }
+    } catch {
+      try {
+        const text = await res.text();
+        if (text) detail = text;
+      } catch {
+        // ignore body read error
+      }
+    }
+    throw new ApiError(detail, res.status, detail, false);
+  }
+
+  return (await res.json()) as T;
+}
+
+// ---------------------------------------------------------------------------
+// Exact Backend JSON Interfaces
+// ---------------------------------------------------------------------------
+export interface KeyRecordPublic {
+  entity: string;
+  key_id: string;
+  public_key_hex: string;
+  created_at: number;
+  revoked_at: number | null;
+  revocation_reason: string;
+  is_active: boolean;
+}
+
+export interface CheckpointDict {
+  origin: string;
+  key_id: string;
+  size: number;
+  root_hex: string;
+  ts: number;
+  sig_hex: string;
+  compact_bytes: number;
+  qr_payload: string;
+}
+
+export interface LogEntryObj {
+  dept: string;
+  rid: string;
+  v: number;
+  status: string;
+  commit: string;
+  prev: string;
+  at: number;
+  kid: string;
+  isig: string;
+}
+
+export interface FederationAnchorEntryObj {
+  anchored_at: number;
+  source_key_id: string;
+  source_origin: string;
+  source_root_hex: string;
+  source_sig_hex: string;
+  source_size: number;
+  source_ts: number;
+  status: "FEDERATION_ANCHOR";
+  target_kid: string;
+  target_origin: string;
+  target_sig_hex: string;
+}
+
+export interface MerkleTraceStep {
+  level: number;
+  current_hex: string;
+  sibling_hex: string;
+  sibling_side: "left" | "right";
+  parent_hex: string;
+}
+
+export interface MerkleInclusionTrace {
+  leaf_index: number;
+  tree_size: number;
+  leaf_hash: string;
+  root_hash: string;
+  proof_length: number;
+  steps: MerkleTraceStep[];
+}
+
+export interface TamperTrace {
+  tampered_index: number;
+  steps: MerkleTraceStep[];
+  tree_size?: number;
+  leaf_index?: number;
+  leaf_hash?: string;
+  root_hash?: string;
+  proof_length?: number;
+  alert?: string | null;
+  expected_root_hex?: string | null;
+  db_root_hex?: string;
+  root_mismatch?: boolean;
+}
+
+export interface SmtProofDict {
+  key_hex: string;
+  value_hex: string | null;
+  bitmask_hex: string;
+  siblings_hex: string[];
+  smt_root_hex: string;
+}
+
+export interface RecordHistoryItem {
+  version: number;
+  status: string;
+  leaf_index: number;
+  leaf_hash_hex: string;
+  issued_at: number;
+}
+
+export interface HealthResponse {
+  status: string;
+  primary_origin: string;
+  peer_origin: string;
+  log_size: number;
+  db_size: number;
+  mh_root_hex: string;
+  smt_root_hex: string;
+  ka_log_size: number;
+  ka_root_hex: string;
+  monitor_status: "ALERT" | "HEALTHY" | string;
+  monitor_alerts: number;
+  peer_monitor_alerts: number;
+  active_keys: KeyRecordPublic[];
+  federation_anchors: number;
+}
+
+export interface KeysResponse {
+  keys: KeyRecordPublic[];
+  count: number;
+}
+
+export interface RotateKeyRequest {
+  dept: string;
+  new_key_id: string;
+  revoke_old?: boolean;
+  reason?: string;
+}
+
+export interface RotateKeyResponse {
+  status: string;
+  entity: string;
+  new_key: KeyRecordPublic;
+  revoke_old: boolean;
+  reason: string;
+  keys: KeyRecordPublic[];
+}
+
+export interface RevokeKeyRequest {
+  dept: string;
+  key_id: string;
+  reason?: string;
+}
+
+export interface RevokeKeyResponse {
+  status: string;
+  entity: string;
+  revoked_key: KeyRecordPublic;
+  note: string;
+  keys: KeyRecordPublic[];
+}
+
+export interface RecordSummary {
+  origin: string;
+  dept: string;
+  record_id: string;
+  latest_version: number;
+  status: string;
+  leaf_index: number;
+  leaf_hash_hex: string;
+  record_commit: string;
+  issuer_kid: string;
+  issued_at: number;
+  is_shredded: boolean;
+  history: RecordHistoryItem[];
+}
+
+export interface RecordsListResponse {
+  records: RecordSummary[];
+  count: number;
+}
+
+export interface RecordProofResponse {
+  origin: string;
+  dept: string;
+  record_id: string;
+  version: number;
+  latest_version: number;
+  is_latest: boolean;
+  status: string;
+  latest_status: string;
+  is_revoked: boolean;
+  leaf_index: number;
+  leaf_hash_hex: string;
+  entry_json: string;
+  entry: LogEntryObj;
+  merkle_proof: string[];
+  trace_inclusion_path: MerkleInclusionTrace | null;
+  checkpoint: CheckpointDict;
+  smt: {
+    proof: SmtProofDict;
+    is_latest_version: boolean;
+    is_not_revoked: boolean;
+    smt_root_hex: string;
+  };
+  keys: {
+    issuer_public_key: KeyRecordPublic | null;
+    log_public_key: KeyRecordPublic | null;
+  };
+  is_shredded: boolean;
+  fields: Record<string, string> | null;
+  available_fields: string[];
+  history: RecordHistoryItem[];
+}
+
+export interface MonitorAlert {
+  alert: string;
+  index?: number;
+  expected_leaf?: string;
+  found_leaf?: string;
+  db_size?: number;
+  cp_size?: number;
+  old_size?: number;
+  new_size?: number;
+  old_ts?: number;
+  new_ts?: number;
+  cp_root?: string;
+  db_root?: string;
+  old_root?: string;
+  new_root?: string;
+  expected_origin?: string;
+  found_origin?: string;
+  problems?: Array<[number, string]>;
+  human_explanation: string;
+  detected_at: number;
+}
+
+export interface MonitorAuditReport {
+  alert: string | null;
+  size?: number;
+  root_hex?: string;
+  human_explanation?: string;
+  index?: number;
+  detected_at?: number;
+  [key: string]: unknown;
+}
+
+export interface MonitorAuditResult {
+  origin: string;
+  ok: boolean;
+  report: MonitorAuditReport;
+  tamper_trace: TamperTrace | null;
+}
+
+export interface RecordMutationResponse {
+  origin: string;
+  dept: string;
+  record_id: string;
+  version: number;
+  status: string;
+  leaf_index: number;
+  leaf_hash_hex: string;
+  record_commit: string;
+  issuer_kid: string;
+  issued_at: number;
+  entry: LogEntryObj;
+  checkpoint: CheckpointDict;
+  smt_root_hex: string;
+  monitor: MonitorAuditResult;
+}
+
+export interface IssueRecordRequest {
+  dept: string;
+  record_id: string;
+  fields: Record<string, string>;
+  issued_at?: number;
+}
+
+export interface CorrectRecordRequest {
+  fields: Record<string, string>;
+  dept?: string;
+  issued_at?: number;
+}
+
+export interface RevokeRecordRequest {
+  reason?: string;
+  dept?: string;
+  issued_at?: number;
+}
+
+export interface ShredRecordRequest {
+  dept?: string;
+  version?: number;
+}
+
+export interface ShredRecordResponse {
+  status: string;
+  origin: string;
+  dept: string;
+  record_id: string;
+  shredded_versions: number;
+  is_shredded: boolean;
+  pii_readable: boolean;
+  merkle_proof_still_valid: boolean;
+  leaf_hash_hex: string;
+  root_hex: string;
+  note: string;
+}
+
+export interface OnlineVerifyRequest {
+  record_id: string;
+  dept?: string;
+  version?: number;
+  entry_json?: string;
+  leaf_index?: number;
+}
+
+export interface OnlineVerifyResponse {
+  valid: boolean;
+  origin: string;
+  dept: string;
+  record_id: string;
+  version: number;
+  checks: {
+    checkpoint_signature: boolean;
+    merkle_inclusion: boolean;
+    issuer_signature: boolean;
+    issuer_key_detail: string;
+    smt_is_latest_version: boolean;
+    not_revoked: boolean;
+  };
+  checkpoint: CheckpointDict;
+}
+
+export interface MonitorStatusResponse {
+  origin: string;
+  status: "ALERT" | "HEALTHY" | string;
+  mirror_size: number;
+  db_size: number;
+  audit_count: number;
+  accepted_checkpoint: CheckpointDict | null;
+  alerts: MonitorAlert[];
+  total_alerts: number;
+  tamper_trace: TamperTrace | null;
+  fork_checkpoints: CheckpointDict[];
+}
+
+export interface MonitorAuditResponse extends MonitorAuditResult {
+  monitor_status: MonitorStatusResponse;
+}
+
+export interface FederationNodeStatus {
+  origin: string;
+  size: number;
+  checkpoint: CheckpointDict;
+  smt_root_hex: string;
+}
+
+export interface FederationAnchorItem {
+  id: number;
+  source_origin: string;
+  target_origin: string;
+  anchor_index: number;
+  entry: FederationAnchorEntryObj;
+  source_cp: CheckpointDict;
+  target_cp: CheckpointDict;
+  anchored_at: number;
+}
+
+export interface FederationStatusResponse {
+  mh: FederationNodeStatus;
+  ka: FederationNodeStatus;
+  anchors: FederationAnchorItem[];
+  anchor_count: number;
+}
+
+export type FederationDirection = "mh_to_ka" | "ka_to_mh";
+
+export interface FederationAnchorResponse {
+  direction: FederationDirection;
+  source_origin: string;
+  target_origin: string;
+  anchor_index: number;
+  anchor_leaf_hex: string;
+  source_checkpoint: CheckpointDict;
+  target_checkpoint: CheckpointDict;
+  inclusion_proof: string[];
+  verified: boolean;
+  detail: string;
+}
+
+// ---------------------------------------------------------------------------
+// API Client Functions (using query-param aliases for record_id safety)
+// ---------------------------------------------------------------------------
+export async function getHealth(): Promise<HealthResponse> {
+  return request<HealthResponse>("/api/health");
+}
+
+export async function getKeys(entity?: string): Promise<KeysResponse> {
+  return request<KeysResponse>("/api/keys", {}, { entity });
+}
+
+export async function rotateKey(body: RotateKeyRequest): Promise<RotateKeyResponse> {
+  return request<RotateKeyResponse>("/api/keys/rotate", {
+    method: "POST",
+    body: JSON.stringify(body),
+  });
+}
+
+export async function revokeKey(body: RevokeKeyRequest): Promise<RevokeKeyResponse> {
+  return request<RevokeKeyResponse>("/api/keys/revoke", {
+    method: "POST",
+    body: JSON.stringify(body),
+  });
+}
+
+export async function getRecords(dept?: string): Promise<RecordsListResponse> {
+  return request<RecordsListResponse>("/api/records", {}, { dept });
+}
+
+export async function getRecordProof(
+  recordId: string,
+  opts?: { dept?: string; version?: number }
+): Promise<RecordProofResponse> {
+  return request<RecordProofResponse>(
+    "/api/record/proof",
+    {},
+    {
+      record_id: recordId,
+      dept: opts?.dept,
+      version: opts?.version,
+    }
+  );
+}
+
+export async function issueRecord(
+  body: IssueRecordRequest
+): Promise<RecordMutationResponse> {
+  return request<RecordMutationResponse>("/api/records/issue", {
+    method: "POST",
+    body: JSON.stringify(body),
+  });
+}
+
+export async function correctRecord(
+  recordId: string,
+  body: CorrectRecordRequest,
+  dept?: string
+): Promise<RecordMutationResponse> {
+  return request<RecordMutationResponse>(
+    "/api/record/correct",
+    {
+      method: "POST",
+      body: JSON.stringify(body),
+    },
+    {
+      record_id: recordId,
+      dept: body.dept ?? dept,
+    }
+  );
+}
+
+export async function revokeRecord(
+  recordId: string,
+  body: RevokeRecordRequest = {},
+  dept?: string
+): Promise<RecordMutationResponse> {
+  return request<RecordMutationResponse>(
+    "/api/record/revoke",
+    {
+      method: "POST",
+      body: JSON.stringify(body),
+    },
+    {
+      record_id: recordId,
+      dept: body.dept ?? dept,
+    }
+  );
+}
+
+export async function shredRecord(
+  recordId: string,
+  body: ShredRecordRequest = {},
+  dept?: string,
+  version?: number
+): Promise<ShredRecordResponse> {
+  return request<ShredRecordResponse>(
+    "/api/record/shred",
+    {
+      method: "POST",
+      body: JSON.stringify(body),
+    },
+    {
+      record_id: recordId,
+      dept: body.dept ?? dept,
+      version: body.version ?? version,
+    }
+  );
+}
+
+export async function verifyOnline(
+  body: OnlineVerifyRequest
+): Promise<OnlineVerifyResponse> {
+  return request<OnlineVerifyResponse>("/api/verify/online", {
+    method: "POST",
+    body: JSON.stringify(body),
+  });
+}
+
+export async function getMonitorStatus(
+  origin?: string
+): Promise<MonitorStatusResponse> {
+  return request<MonitorStatusResponse>("/api/monitor/status", {}, { origin });
+}
+
+export async function runMonitorAudit(
+  origin?: string
+): Promise<MonitorAuditResponse> {
+  return request<MonitorAuditResponse>(
+    "/api/monitor/audit",
+    {
+      method: "POST",
+      body: JSON.stringify(origin ? { origin } : {}),
+    },
+    { origin }
+  );
+}
+
+export async function getFederationStatus(): Promise<FederationStatusResponse> {
+  return request<FederationStatusResponse>("/api/federation/status");
+}
+
+export async function anchorFederation(
+  direction: FederationDirection
+): Promise<FederationAnchorResponse> {
+  return request<FederationAnchorResponse>("/api/federation/anchor", {
+    method: "POST",
+    body: JSON.stringify({ direction }),
+  });
+}
+
+// ---------------------------------------------------------------------------
+// Selective Disclosure, Gossip, Red-Team Lab, Benchmark & QR Helpers
+// ---------------------------------------------------------------------------
+import type { DisclosureBundle } from "./crypto-offline";
+export type { DisclosureBundle };
+
+export interface DisclosureResponse {
+  origin: string;
+  dept: string;
+  record_id: string;
+  version: number;
+  record_commit: string;
+  bundle: DisclosureBundle;
+  revealed_count: number;
+  hidden_count: number;
+}
+
+export interface VerifyDisclosureResponse {
+  valid: boolean;
+  detail: string;
+  expected_record_commit: string;
+}
+
+export interface GossipCompareResponse {
+  status: "DIFFERENT_ORIGIN" | "BAD_SIGNATURE" | "OK" | "FORK" | "NEED_PROOF";
+  detail: string;
+  checkpoint_a: CheckpointDict;
+  checkpoint_b: CheckpointDict;
+  consistency_proof: string[] | null;
+  fork_detected: boolean;
+}
+
+export type AttackType =
+  | "backdate_entry"
+  | "modify_content"
+  | "delete_record"
+  | "reorder_records"
+  | "post_revocation_forgery"
+  | "split_view_fork";
+
+export interface RedTeamSakshiVerdict {
+  detected: boolean;
+  alert: string | null;
+  explanation: string | null;
+  report?: MonitorAuditReport;
+  checkpoint_a?: CheckpointDict;
+  checkpoint_b?: CheckpointDict;
+}
+
+export interface RedTeamNaiveVerdict {
+  detected: boolean;
+  verdict?: string;
+  explanation?: string;
+  [key: string]: unknown;
+}
+
+export interface RedTeamAttackResponse {
+  attack_type: AttackType;
+  description: string;
+  sakshi_verdict: RedTeamSakshiVerdict;
+  naive_verdict: RedTeamNaiveVerdict;
+  tamper_trace: TamperTrace | null;
+  can_restore: boolean;
+}
+
+export interface RedTeamRestoreResponse {
+  status: string;
+  message: string;
+  seeded: {
+    mh_records: number;
+    ka_records: number;
+    mh_log_size: number;
+    ka_log_size: number;
+  };
+  health: HealthResponse;
+}
+
+export interface FuzzResponse {
+  engine: string;
+  attack_classes: number;
+  attack_trials: number;
+  attack_detected: number;
+  missed: number;
+  honest_trials: number;
+  false_alarms: number;
+  naive_baseline_pct: number;
+  per_class: Record<string, [number, number]>;
+  seconds: number;
+}
+
+export interface BenchmarkResponse {
+  records: number;
+  build_total_s: number;
+  sign_checkpoint_ms: number;
+  proof_gen_avg_ms: number;
+  verify_avg_ms: number;
+  verify_p99_ms: number;
+  verify_max_ms: number;
+  proof_hashes: number;
+  proof_bytes: number;
+  consistency_hashes: number;
+  consistency_verify_ms: number;
+  checkpoint_bytes: number;
+  qr_payload_chars: number;
+  target_ms: number;
+  passed_under_2s: boolean;
+}
+
+export async function createDisclosure(
+  recordId: string,
+  revealKeys: string[],
+  opts?: { dept?: string; version?: number }
+): Promise<DisclosureResponse> {
+  return request<DisclosureResponse>(
+    "/api/record/disclosure",
+    {
+      method: "POST",
+      body: JSON.stringify({
+        reveal_keys: revealKeys,
+        dept: opts?.dept,
+        version: opts?.version,
+      }),
+    },
+    {
+      record_id: recordId,
+      dept: opts?.dept,
+    }
+  );
+}
+
+export async function verifyDisclosure(
+  bundle: DisclosureBundle,
+  expectedRecordCommit: string
+): Promise<VerifyDisclosureResponse> {
+  return request<VerifyDisclosureResponse>("/api/records/verify-disclosure", {
+    method: "POST",
+    body: JSON.stringify({
+      bundle,
+      expected_record_commit: expectedRecordCommit,
+    }),
+  });
+}
+
+export async function gossipCompare(
+  qrA: string,
+  qrB: string,
+  fetchConsistency: boolean = true
+): Promise<GossipCompareResponse> {
+  return request<GossipCompareResponse>("/api/gossip/compare", {
+    method: "POST",
+    body: JSON.stringify({
+      qr_a: qrA,
+      qr_b: qrB,
+      fetch_consistency: fetchConsistency,
+    }),
+  });
+}
+
+export async function runRedTeamAttack(
+  attackType: AttackType,
+  targetRecordId?: string
+): Promise<RedTeamAttackResponse> {
+  return request<RedTeamAttackResponse>("/api/redteam/attack", {
+    method: "POST",
+    body: JSON.stringify({
+      attack_type: attackType,
+      target_record_id: targetRecordId,
+    }),
+  });
+}
+
+export async function restoreRedTeamState(): Promise<RedTeamRestoreResponse> {
+  return request<RedTeamRestoreResponse>("/api/redteam/restore", {
+    method: "POST",
+  });
+}
+
+export async function runRedTeamFuzz(
+  trials: number = 320,
+  honestTrials: number = 80
+): Promise<FuzzResponse> {
+  return request<FuzzResponse>("/api/redteam/fuzz", {
+    method: "POST",
+    body: JSON.stringify({
+      trials,
+      honest_trials: honestTrials,
+    }),
+  });
+}
+
+export async function runBenchmark(
+  records: number = 100000,
+  probes: number = 500
+): Promise<BenchmarkResponse> {
+  return request<BenchmarkResponse>("/api/benchmark/run", {
+    method: "POST",
+    body: JSON.stringify({
+      records,
+      probes,
+    }),
+  });
+}
+
+export function getQrPngUrl(payload: string): string {
+  const url = new URL("/api/qr", API_BASE_URL);
+  url.searchParams.set("payload", payload);
+  return url.toString();
+}

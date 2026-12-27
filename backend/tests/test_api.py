@@ -1,0 +1,386 @@
+"""
+End-to-end API verification tests for SAKSHI FastAPI backend.
+Covers all 9 required checks plus QR PNG generation and public-only key exposure.
+Uses an isolated temporary SQLite database per test module so backend/data/sakshi.db
+stays clean.
+"""
+from __future__ import annotations
+
+import copy
+import sqlite3
+from pathlib import Path
+from typing import Iterator
+
+import pytest
+from fastapi.testclient import TestClient
+
+import api.main as api_main
+from core.merkle import verify_inclusion
+from storage import SakshiEngine
+
+
+SYNTHETIC_PII_NEEDLES = [
+    "Aarav Deshmukh",
+    "Meera Kulkarni",
+    "Rohan Patil",
+    "Priya Joshi",
+    "Vikramaditya Pawar",
+    "Ananya Gokhale",
+    "Kabir Sawant",
+    "Kavya Rao",
+    "Siddharth Hegde",
+    "Baner, Haveli, Pune",
+    "Kothrud, Pune City",
+    "Wagholi, Haveli, Pune",
+    "DEMO-ID-MH-0042",
+    "DEMO-ID-KA-1102",
+    "142/2B",
+    "Sahyadri Civic Infra LLP",
+    "PMC Model Hospital",
+    "2026-01-08",
+]
+
+
+@pytest.fixture()
+def client_and_db(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[tuple[TestClient, Path]]:
+    db_path = tmp_path / "sakshi_test.db"
+    isolated_engine = SakshiEngine(db_path=db_path, auto_seed=True)
+    monkeypatch.setattr(api_main, "engine", isolated_engine)
+    with TestClient(api_main.app) as client:
+        yield client, db_path
+    isolated_engine.db.close()
+
+
+def test_1_seeded_records_have_zero_pii_in_public_log(client_and_db: tuple[TestClient, Path]) -> None:
+    client, db_path = client_and_db
+
+    health = client.get("/api/health")
+    assert health.status_code == 200
+    h = health.json()
+    assert h["status"] == "ok"
+    assert h["log_size"] == 10
+    assert h["ka_log_size"] == 3
+    assert h["monitor_status"] == "HEALTHY"
+    assert h["federation_anchors"] == 1
+
+    records_resp = client.get("/api/records")
+    assert records_resp.status_code == 200
+    assert records_resp.json()["count"] == 10  # 8 MH + 2 KA
+
+    # Query SQLite directly to verify 0 bytes of synthetic PII in public_log_entries
+    conn = sqlite3.connect(str(db_path))
+    try:
+        rows = conn.execute("SELECT origin, leaf_index, entry_json, dept, record_id FROM public_log_entries").fetchall()
+        assert len(rows) == 13
+        combined_public_text = "\n".join(str(r) for r in rows)
+        for needle in SYNTHETIC_PII_NEEDLES:
+            assert needle not in combined_public_text, f"PII leaked into public_log_entries: {needle}"
+    finally:
+        conn.close()
+
+
+def test_2_issue_proof_and_online_verify_smt_latest(client_and_db: tuple[TestClient, Path]) -> None:
+    client, _ = client_and_db
+
+    issue = client.post(
+        "/api/records/issue",
+        json={
+            "dept": "REV-LAND",
+            "record_id": "7-12/TEST/2026/9001",
+            "fields": {
+                "owner_name": "Neha Patil (Synthetic)",
+                "survey_number": "77/1A",
+                "village": "Aundh, Pune",
+                "phone": "9000012345",
+            },
+        },
+    )
+    assert issue.status_code == 201
+    issued = issue.json()
+    assert issued["version"] == 1
+    assert issued["status"] == "ISSUED"
+    assert issued["monitor"]["ok"] is True
+
+    # Fetch proof via both path-param and query-param alias
+    proof_path = client.get("/api/records/7-12/TEST/2026/9001/proof")
+    proof_query = client.get("/api/record/proof", params={"record_id": "7-12/TEST/2026/9001", "dept": "REV-LAND"})
+    assert proof_path.status_code == 200
+    assert proof_query.status_code == 200
+
+    proof = proof_path.json()
+    assert proof["is_latest"] is True
+    assert proof["smt"]["is_latest_version"] is True
+    assert proof["smt"]["is_not_revoked"] is True
+    assert proof["trace_inclusion_path"] is not None
+    assert proof["fields"]["owner_name"] == "Neha Patil (Synthetic)"
+
+    # Online verify passes
+    online = client.post(
+        "/api/verify/online",
+        json={"record_id": "7-12/TEST/2026/9001", "dept": "REV-LAND"},
+    )
+    assert online.status_code == 200
+    v = online.json()
+    assert v["valid"] is True
+    assert v["checks"]["checkpoint_signature"] is True
+    assert v["checks"]["merkle_inclusion"] is True
+    assert v["checks"]["issuer_signature"] is True
+    assert v["checks"]["smt_is_latest_version"] is True
+    assert v["checks"]["not_revoked"] is True
+
+
+def test_3_correct_v2_and_revoke_v3_lifecycle(client_and_db: tuple[TestClient, Path]) -> None:
+    client, _ = client_and_db
+
+    rid = "7-12/LIFE/2026/3001"
+    r1 = client.post(
+        "/api/records/issue",
+        json={"dept": "REV-LAND", "record_id": rid, "fields": {"owner_name": "Kiran More (Synthetic)", "area": "1.0"}},
+    )
+    assert r1.status_code == 201
+
+    r2 = client.post(
+        f"/api/records/{rid}/correct",
+        json={"dept": "REV-LAND", "fields": {"owner_name": "Kiran More (Synthetic)", "area": "1.2"}},
+    )
+    assert r2.status_code == 200
+    assert r2.json()["version"] == 2
+    assert r2.json()["status"] == "CORRECTED"
+
+    r3 = client.post(
+        f"/api/records/{rid}/revoke",
+        json={"dept": "REV-LAND", "reason": "Duplicate survey order"},
+    )
+    assert r3.status_code == 200
+    assert r3.json()["version"] == 3
+    assert r3.json()["status"] == "REVOKED"
+
+    # Old v1 must fail SMT latest check
+    p1 = client.get(f"/api/records/{rid}/proof", params={"version": 1}).json()
+    assert p1["is_latest"] is False
+    assert p1["smt"]["is_latest_version"] is False
+
+    # v3 proves latest AND REVOKED
+    p3 = client.get(f"/api/records/{rid}/proof", params={"version": 3}).json()
+    assert p3["status"] == "REVOKED"
+    assert p3["is_revoked"] is True
+    assert p3["smt"]["is_latest_version"] is True
+    assert p3["smt"]["is_not_revoked"] is False
+
+    # Online verify of v3 returns valid=False because not_revoked is False
+    ov = client.post("/api/verify/online", json={"record_id": rid, "version": 3}).json()
+    assert ov["valid"] is False
+    assert ov["checks"]["smt_is_latest_version"] is True
+    assert ov["checks"]["not_revoked"] is False
+
+
+def test_4_selective_disclosure_reveals_chosen_and_rejects_tamper(client_and_db: tuple[TestClient, Path]) -> None:
+    client, _ = client_and_db
+
+    rid = "7-12/PUNE/2026/0042"
+    disc_resp = client.post(
+        f"/api/records/{rid}/disclosure",
+        json={"reveal_keys": ["survey_number", "village"]},
+    )
+    assert disc_resp.status_code == 200
+    disc = disc_resp.json()
+    bundle = disc["bundle"]
+    commit = disc["record_commit"]
+
+    assert set(bundle["revealed"].keys()) == {"survey_number", "village"}
+    assert "owner_name" not in bundle["revealed"]
+    assert "citizen_ref" not in bundle["revealed"]
+    assert disc["revealed_count"] == 2
+    assert disc["hidden_count"] >= 4
+
+    # Valid disclosure passes
+    ok_resp = client.post(
+        "/api/records/verify-disclosure",
+        json={"bundle": bundle, "record_commit": commit},
+    )
+    assert ok_resp.status_code == 200
+    assert ok_resp.json()["valid"] is True
+
+    # Tampered field value is rejected
+    tampered = copy.deepcopy(bundle)
+    tampered["revealed"]["village"]["value"] = "Tampered Village"
+    bad_resp = client.post(
+        "/api/records/verify-disclosure",
+        json={"bundle": tampered, "expected_record_commit": commit},
+    )
+    assert bad_resp.status_code == 200
+    assert bad_resp.json()["valid"] is False
+
+
+def test_5_crypto_shredding_erases_dek_but_merkle_proof_valid(client_and_db: tuple[TestClient, Path]) -> None:
+    client, db_path = client_and_db
+
+    rid = "CERT/PMC/2026/4410"
+    shred_resp = client.post(f"/api/records/{rid}/shred")
+    assert shred_resp.status_code == 200
+    s = shred_resp.json()
+    assert s["is_shredded"] is True
+    assert s["pii_readable"] is False
+    assert s["merkle_proof_still_valid"] is True
+
+    # Vault proof endpoint returns is_shredded=True and fields=None
+    proof_resp = client.get(f"/api/records/{rid}/proof")
+    assert proof_resp.status_code == 200
+    proof = proof_resp.json()
+    assert proof["is_shredded"] is True
+    assert proof["fields"] is None
+
+    # Public Merkle proof STILL verifies mathematically
+    assert verify_inclusion(
+        bytes.fromhex(proof["leaf_hash_hex"]),
+        proof["leaf_index"],
+        proof["checkpoint"]["size"],
+        [bytes.fromhex(h) for h in proof["merkle_proof"]],
+        bytes.fromhex(proof["checkpoint"]["root_hex"]),
+    )
+
+    # Confirm dek_hex IS NULL in SQLite dept_vault
+    conn = sqlite3.connect(str(db_path))
+    try:
+        rows = conn.execute(
+            "SELECT dek_hex, is_shredded FROM dept_vault WHERE dept = ? AND record_id = ?",
+            ("MUN-CERT", rid),
+        ).fetchall()
+        assert len(rows) >= 1
+        for dek_hex, is_shredded in rows:
+            assert dek_hex is None
+            assert is_shredded == 1
+    finally:
+        conn.close()
+
+
+def test_6_key_rotation_revocation_preserves_history_and_catches_forgery(
+    client_and_db: tuple[TestClient, Path]
+) -> None:
+    client, _ = client_and_db
+
+    # Rotate & revoke old key for REV-LAND
+    rot = client.post(
+        "/api/keys/rotate",
+        json={
+            "dept": "REV-LAND",
+            "new_key_id": "mh-rev-land-key-2",
+            "revoke_old": True,
+            "reason": "Routine rotation",
+        },
+    )
+    assert rot.status_code == 200
+    assert rot.json()["status"] == "rotated"
+    assert rot.json()["new_key"]["key_id"] == "mh-rev-land-key-2"
+
+    # Historical pre-revocation record still passes Monitor audit & online verify
+    audit = client.post("/api/monitor/audit").json()
+    assert audit["ok"] is True
+
+    hist_verify = client.post(
+        "/api/verify/online",
+        json={"record_id": "7-12/PUNE/2026/0107", "dept": "REV-LAND"},
+    ).json()
+    assert hist_verify["valid"] is True
+    assert hist_verify["checks"]["issuer_signature"] is True
+
+    # Post-revocation forgery attack is caught
+    attack = client.post(
+        "/api/redteam/attack",
+        json={"attack_type": "post_revocation_forgery"},
+    )
+    assert attack.status_code == 200
+    res = attack.json()
+    assert res["sakshi_verdict"]["detected"] is True
+    assert res["naive_verdict"]["ok"] is True
+
+
+@pytest.mark.parametrize(
+    "attack_type",
+    [
+        "backdate_entry",
+        "modify_content",
+        "delete_record",
+        "reorder_records",
+        "post_revocation_forgery",
+        "split_view_fork",
+    ],
+)
+def test_7_all_six_redteam_attacks_caught_and_restored(
+    client_and_db: tuple[TestClient, Path],
+    attack_type: str,
+) -> None:
+    client, _ = client_and_db
+
+    resp = client.post("/api/redteam/attack", json={"attack_type": attack_type})
+    assert resp.status_code == 200
+    data = resp.json()
+    assert data["attack_type"] == attack_type
+    assert data["sakshi_verdict"]["detected"] is True
+    assert data["naive_verdict"]["ok"] is True
+    assert data["can_restore"] is True
+
+    # Restore clean state after attack
+    restore = client.post("/api/redteam/restore")
+    assert restore.status_code == 200
+    r = restore.json()
+    assert r["status"] == "restored"
+    assert r["health"]["monitor_status"] == "HEALTHY"
+    assert r["health"]["log_size"] == 10
+    assert r["health"]["ka_log_size"] == 3
+
+
+def test_8_cross_state_federation_mh_ka_anchors(client_and_db: tuple[TestClient, Path]) -> None:
+    client, _ = client_and_db
+
+    status = client.get("/api/federation/status")
+    assert status.status_code == 200
+    assert status.json()["anchor_count"] >= 1
+
+    # Anchor MH -> KA
+    a1 = client.post("/api/federation/anchor", json={"direction": "mh_to_ka"})
+    assert a1.status_code == 200
+    d1 = a1.json()
+    assert d1["verified"] is True
+    assert d1["source_origin"] == "sakshi.in/mh-revenue"
+    assert d1["target_origin"] == "sakshi.in/ka-revenue"
+
+    # Anchor KA -> MH
+    a2 = client.post("/api/federation/anchor", json={"direction": "ka_to_mh"})
+    assert a2.status_code == 200
+    d2 = a2.json()
+    assert d2["verified"] is True
+    assert d2["source_origin"] == "sakshi.in/ka-revenue"
+    assert d2["target_origin"] == "sakshi.in/mh-revenue"
+
+
+def test_9_benchmark_run_10k_passes_under_2s(client_and_db: tuple[TestClient, Path]) -> None:
+    client, _ = client_and_db
+
+    resp = client.post("/api/benchmark/run", json={"records": 10000, "probes": 100})
+    assert resp.status_code == 200
+    b = resp.json()
+    assert b["records"] == 10000
+    assert b["passed_under_2s"] is True
+    assert b["build_total_s"] < 2.0
+
+
+def test_qr_png_and_keys_never_expose_private_keys(client_and_db: tuple[TestClient, Path]) -> None:
+    client, _ = client_and_db
+
+    # QR PNG check
+    qr_resp = client.get("/api/qr", params={"payload": "SAKSHI-TEST-PAYLOAD"})
+    assert qr_resp.status_code == 200
+    assert qr_resp.headers["content-type"] == "image/png"
+    assert qr_resp.content.startswith(b"\x89PNG\r\n\x1a\n")
+
+    # Keys endpoint must NEVER leak private keys
+    keys_resp = client.get("/api/keys")
+    assert keys_resp.status_code == 200
+    body = keys_resp.json()
+    assert body["count"] > 0
+    forbidden_fields = {"private_key", "priv_key", "priv_hex", "private_hex", "seed", "secret"}
+    for key_entry in body["keys"]:
+        lower_keys = {k.lower() for k in key_entry.keys()}
+        assert lower_keys.isdisjoint(forbidden_fields), f"Private key field leaked: {lower_keys & forbidden_fields}"
+        assert "public_key_hex" in key_entry or "pub_hex" in key_entry

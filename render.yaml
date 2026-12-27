@@ -1,0 +1,11 @@
+services:
+  - type: web
+    name: sakshi-backend
+    runtime: docker
+    plan: free
+    rootDir: backend
+    dockerfilePath: ./Dockerfile
+    healthCheckPath: /api/health
+    envVars:
+      - key: CORS_ORIGINS
+        value: https://your-sakshi-frontend.vercel.app
