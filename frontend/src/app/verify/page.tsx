@@ -42,6 +42,7 @@ import {
 import { useDeptLabel, useI18n, type Locale } from "@/lib/i18n";
 import { buildVerifyQrUrl, parseVerifyQrTarget } from "@/lib/qr-link";
 import { IssuerAuthorityCard } from "@/components/IssuerAuthorityCard";
+import { GeoEvidenceCard } from "@/components/GeoEvidenceCard";
 import { CameraQrScanner } from "@/components/CameraQrScanner";
 import { PrintableCertificate } from "@/components/PrintableCertificate";
 
@@ -384,6 +385,7 @@ function VerifyPageContent() {
   };
 
   const activeAuthority = proof?.issuer_authority ?? verifyRes?.issuer_authority ?? null;
+  const activeGeoEvidence = proof?.geo_evidence ?? verifyRes?.geo_evidence ?? null;
   const activeIssuedAt = proof?.entry.at ?? cpState.checkpoint?.ts ?? null;
 
   return (
@@ -690,19 +692,27 @@ function VerifyPageContent() {
                       </div>
                     ) : proof.fields && Object.keys(proof.fields).length > 0 ? (
                       <dl className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
-                        {Object.entries(proof.fields).map(([k, v]) => (
-                          <div
-                            key={k}
-                            className="rounded-2xl border border-[#0B2E22]/8 bg-[#FAF9F6] px-4 py-3"
-                          >
-                            <dt className="text-[10px] font-bold uppercase tracking-wider text-[#0B2E22]/55">
-                              {formatFieldLabel(k)}
-                            </dt>
-                            <dd className="mt-0.5 break-words text-sm font-extrabold text-[#0B2E22]">
-                              {v}
-                            </dd>
-                          </div>
-                        ))}
+                        {Object.entries(proof.fields)
+                          .filter(
+                            ([k]) =>
+                              !(
+                                activeGeoEvidence &&
+                                (k === "evidence_photo_sha256" || k === "evidence_geo")
+                              )
+                          )
+                          .map(([k, v]) => (
+                            <div
+                              key={k}
+                              className="rounded-2xl border border-[#0B2E22]/8 bg-[#FAF9F6] px-4 py-3"
+                            >
+                              <dt className="text-[10px] font-bold uppercase tracking-wider text-[#0B2E22]/55">
+                                {formatFieldLabel(k)}
+                              </dt>
+                              <dd className="mt-0.5 break-words text-sm font-extrabold text-[#0B2E22]">
+                                {v}
+                              </dd>
+                            </div>
+                          ))}
                       </dl>
                     ) : (
                       <p className="text-xs text-[#0B2E22]/60">{t("common.noData")}</p>
@@ -719,6 +729,11 @@ function VerifyPageContent() {
                 issuedAt={activeIssuedAt}
                 keyIdOverride={proof?.entry.kid ?? verifyRes?.issuer_kid}
               />
+            )}
+
+            {/* Officer-Attested Geo-Evidence Card (optional) */}
+            {activeGeoEvidence && (
+              <GeoEvidenceCard evidence={activeGeoEvidence} />
             )}
 
             {/* Compact Cryptographic Receipt (Expandable) */}

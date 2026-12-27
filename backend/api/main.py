@@ -108,17 +108,30 @@ class OfficerLoginRequest(BaseModel):
     passcode: str = Field(..., min_length=1)
 
 
+class GeoEvidenceInput(BaseModel):
+    image_data_url: str = Field(..., min_length=1)
+    sha256_hex: Optional[str] = None
+    lat: float
+    lng: float
+    accuracy_m: Optional[float] = None
+    captured_at: Optional[str] = None
+    location_label: Optional[str] = ""
+    capture_mode: Optional[str] = "upload"
+
+
 class IssueRecordRequest(BaseModel):
     dept: str = Field(..., min_length=1, examples=["REV-LAND"])
     record_id: str = Field(..., min_length=1, examples=["7-12/PUNE/2026/9001"])
     fields: Dict[str, Any] = Field(..., min_length=1)
     issued_at: Optional[int] = None
+    geo_evidence: Optional[GeoEvidenceInput] = None
 
 
 class CorrectRecordRequest(BaseModel):
     fields: Dict[str, Any] = Field(..., min_length=1)
     dept: Optional[str] = None
     issued_at: Optional[int] = None
+    geo_evidence: Optional[GeoEvidenceInput] = None
 
 
 class RevokeRecordRequest(BaseModel):
@@ -301,6 +314,7 @@ def post_issue_record(
             fields=str_fields,
             issued_at=body.issued_at,
             issuer_authority=build_issuer_authority(officer),
+            geo_evidence=body.geo_evidence.model_dump() if body.geo_evidence else None,
         )
     )
 
@@ -333,6 +347,7 @@ def post_correct_record_query(
             dept=resolved_dept,
             issued_at=body.issued_at,
             issuer_authority=build_issuer_authority(officer),
+            geo_evidence=body.geo_evidence.model_dump() if body.geo_evidence else None,
         )
     )
 
@@ -421,6 +436,7 @@ def post_correct_record(
             dept=resolved_dept,
             issued_at=body.issued_at,
             issuer_authority=build_issuer_authority(officer),
+            geo_evidence=body.geo_evidence.model_dump() if body.geo_evidence else None,
         )
     )
 

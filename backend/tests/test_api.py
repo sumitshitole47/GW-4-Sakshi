@@ -556,3 +556,156 @@ def test_issuer_authority_metadata_seeded_issued_and_shredded(
     assert shredded_proof["issuer_authority"]["officer_name"] == "Dr. Anjali Rao"
     assert "Mantralaya State Trust Authority" in shredded_proof["issuer_authority"]["office_name"]
 
+
+def test_geo_evidence_hash_lock_validation_zero_pii_and_shred(
+    client_and_db: tuple[TestClient, Path]
+) -> None:
+    import base64
+    import hashlib
+
+    client, db_path = client_and_db
+    rev_headers = _login_headers(client, "MH-REV-01", "sakshi-rev-2027")
+
+    # Minimal valid 1x1 PNG bytes
+    png_bytes = base64.b64decode(
+        "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg=="
+    )
+    data_url = "data:image/png;base64," + base64.b64encode(png_bytes).decode("ascii")
+    valid_sha256 = hashlib.sha256(png_bytes).hexdigest()
+
+    # 1. Valid geo_evidence issues cleanly (201) and commits only hash + geo metadata
+    rid = "7-12/GEO/2026/7001"
+    issue = client.post(
+        "/api/records/issue",
+        headers=rev_headers,
+        json={
+            "dept": "REV-LAND",
+            "record_id": rid,
+            "fields": {"owner_name": "Prasad More (Synthetic)", "survey_number": "18/2"},
+            "geo_evidence": {
+                "image_data_url": data_url,
+                "sha256_hex": valid_sha256,
+                "lat": 18.5204,
+                "lng": 73.8567,
+                "accuracy_m": 14.2,
+                "captured_at": "2026-12-27T16:25:00+05:30",
+                "location_label": "Haveli Taluka, Pune",
+                "capture_mode": "camera",
+            },
+        },
+    )
+    assert issue.status_code == 201, issue.text
+    ge_issue = issue.json()["geo_evidence"]
+    assert ge_issue["sha256_hex"] == valid_sha256
+    assert ge_issue["image_data_url"] == data_url
+    assert ge_issue["shredded"] is False
+
+    # Public log and record_geo_meta must NEVER contain raw image bytes or data URL
+    conn = sqlite3.connect(str(db_path))
+    try:
+        pub_rows = conn.execute(
+            "SELECT entry_json FROM public_log_entries WHERE record_id = ?",
+            (rid,),
+        ).fetchall()
+        assert len(pub_rows) == 1
+        assert "data:image" not in pub_rows[0][0]
+        assert base64.b64encode(png_bytes).decode("ascii") not in pub_rows[0][0]
+
+        geo_rows = conn.execute(
+            "SELECT meta_json FROM record_geo_meta WHERE record_id = ?",
+            (rid,),
+        ).fetchall()
+        assert len(geo_rows) == 1
+        assert "data:image" not in geo_rows[0][0]
+    finally:
+        conn.close()
+
+    # GET & POST /api/verify/online + proof return matching geo_evidence
+    online_get = client.get("/api/verify/online", params={"record_id": rid})
+    assert online_get.status_code == 200
+    assert online_get.json()["geo_evidence"]["sha256_hex"] == valid_sha256
+    assert online_get.json()["geo_evidence"]["image_data_url"] == data_url
+
+    online_post = client.post("/api/verify/online", json={"record_id": rid})
+    assert online_post.status_code == 200
+    assert online_post.json()["geo_evidence"]["location_label"] == "Haveli Taluka, Pune"
+
+    proof_before = client.get(f"/api/records/{rid}/proof").json()
+    assert proof_before["fields"]["evidence_photo_sha256"] == valid_sha256
+    assert "18.520400,73.856700" in proof_before["fields"]["evidence_geo"]
+
+    # 2. Mismatched sha256_hex returns 400
+    bad_hash = client.post(
+        "/api/records/issue",
+        headers=rev_headers,
+        json={
+            "dept": "REV-LAND",
+            "record_id": "7-12/GEO/2026/7002",
+            "fields": {"owner_name": "Bad Hash (Synthetic)"},
+            "geo_evidence": {
+                "image_data_url": data_url,
+                "sha256_hex": "0" * 64,
+                "lat": 18.5204,
+                "lng": 73.8567,
+            },
+        },
+    )
+    assert bad_hash.status_code == 400
+    assert "SHA-256 mismatch" in bad_hash.json()["detail"]
+
+    # Invalid MIME and out-of-range coordinates return 400
+    bad_mime = client.post(
+        "/api/records/issue",
+        headers=rev_headers,
+        json={
+            "dept": "REV-LAND",
+            "record_id": "7-12/GEO/2026/7003",
+            "fields": {"owner_name": "Bad MIME"},
+            "geo_evidence": {
+                "image_data_url": "data:image/svg+xml;base64,PHN2Zz48L3N2Zz4=",
+                "lat": 18.5204,
+                "lng": 73.8567,
+            },
+        },
+    )
+    assert bad_mime.status_code == 400
+
+    bad_coords = client.post(
+        "/api/records/issue",
+        headers=rev_headers,
+        json={
+            "dept": "REV-LAND",
+            "record_id": "7-12/GEO/2026/7004",
+            "fields": {"owner_name": "Bad Coords"},
+            "geo_evidence": {
+                "image_data_url": data_url,
+                "lat": 95.0,
+                "lng": 73.8567,
+            },
+        },
+    )
+    assert bad_coords.status_code == 400
+
+    # 3. DPDP shred erases photo bytes (shredded=True, image_data_url=None) while Merkle proof stays valid
+    shred = client.post(f"/api/records/{rid}/shred", headers=rev_headers)
+    assert shred.status_code == 200
+    assert shred.json()["merkle_proof_still_valid"] is True
+
+    proof_after = client.get(f"/api/records/{rid}/proof").json()
+    assert proof_after["is_shredded"] is True
+    assert proof_after["geo_evidence"]["shredded"] is True
+    assert proof_after["geo_evidence"]["image_data_url"] is None
+    assert proof_after["geo_evidence"]["sha256_hex"] == valid_sha256
+    assert verify_inclusion(
+        bytes.fromhex(proof_after["leaf_hash_hex"]),
+        proof_after["leaf_index"],
+        proof_after["checkpoint"]["size"],
+        [bytes.fromhex(h) for h in proof_after["merkle_proof"]],
+        bytes.fromhex(proof_after["checkpoint"]["root_hex"]),
+    )
+
+    online_after = client.get("/api/verify/online", params={"record_id": rid}).json()
+    assert online_after["geo_evidence"]["shredded"] is True
+    assert online_after["geo_evidence"]["image_data_url"] is None
+    assert online_after["geo_evidence"]["sha256_hex"] == valid_sha256
+

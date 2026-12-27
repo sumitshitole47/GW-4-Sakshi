@@ -5,7 +5,11 @@ independent Monitor instances, NaiveChecker comparison, and Red-Team attacks.
 """
 from __future__ import annotations
 
+import base64
+import binascii
+import hashlib
 import json
+import math
 import threading
 import time
 from pathlib import Path
@@ -52,6 +56,115 @@ VALID_ATTACK_TYPES = (
     "post_revocation_forgery",
     "split_view_fork",
 )
+
+ALLOWED_GEO_IMAGE_PREFIXES = (
+    "data:image/jpeg;base64,",
+    "data:image/png;base64,",
+    "data:image/webp;base64,",
+)
+MAX_GEO_IMAGE_BYTES = 300 * 1024  # 300 KB
+
+
+def validate_and_normalize_geo_evidence(
+    raw: Dict[str, Any],
+) -> Tuple[Dict[str, Any], str]:
+    """
+    Validate officer-attested geo-tagged photo evidence.
+    Returns (public_meta_without_image, validated_image_data_url).
+    Raises ValueError on malformed/oversized image, bad coordinates, or SHA-256 mismatch.
+    """
+    image_data_url = raw.get("image_data_url")
+    if not isinstance(image_data_url, str) or not image_data_url.strip():
+        raise ValueError("geo_evidence.image_data_url is required")
+    image_data_url = image_data_url.strip()
+
+    matched_prefix = next(
+        (p for p in ALLOWED_GEO_IMAGE_PREFIXES if image_data_url.startswith(p)),
+        None,
+    )
+    if matched_prefix is None:
+        raise ValueError(
+            "Invalid photo format. Allowed MIME types: image/jpeg, image/png, image/webp (base64 data URL)."
+        )
+
+    b64_part = image_data_url[len(matched_prefix) :]
+    if not b64_part:
+        raise ValueError("Empty base64 image payload.")
+    try:
+        raw_bytes = base64.b64decode(b64_part, validate=True)
+    except (binascii.Error, ValueError) as exc:
+        raise ValueError(f"Malformed base64 image payload: {exc}") from exc
+
+    if len(raw_bytes) == 0:
+        raise ValueError("Decoded image payload is empty.")
+    if len(raw_bytes) > MAX_GEO_IMAGE_BYTES:
+        raise ValueError(
+            f"Photo exceeds maximum allowed size of 300 KB (got {len(raw_bytes) / 1024:.1f} KB)."
+        )
+
+    computed_sha256 = hashlib.sha256(raw_bytes).hexdigest()
+    provided_sha256 = raw.get("sha256_hex")
+    if provided_sha256 is not None and str(provided_sha256).strip() != "":
+        normalized_provided = str(provided_sha256).strip().lower()
+        if len(normalized_provided) != 64 or not all(
+            ch in "0123456789abcdef" for ch in normalized_provided
+        ):
+            raise ValueError("Photo SHA-256 must be a 64-character hex string.")
+        if normalized_provided != computed_sha256:
+            raise ValueError("Photo SHA-256 mismatch")
+
+    try:
+        lat = float(raw["lat"])
+        lng = float(raw["lng"])
+    except (KeyError, TypeError, ValueError) as exc:
+        raise ValueError("Valid numeric lat and lng coordinates are required.") from exc
+    if not math.isfinite(lat) or not (-90.0 <= lat <= 90.0):
+        raise ValueError("Latitude must be between -90 and 90.")
+    if not math.isfinite(lng) or not (-180.0 <= lng <= 180.0):
+        raise ValueError("Longitude must be between -180 and 180.")
+
+    accuracy_raw = raw.get("accuracy_m")
+    accuracy_m: Optional[float] = None
+    if accuracy_raw is not None:
+        try:
+            acc_val = float(accuracy_raw)
+        except (TypeError, ValueError) as exc:
+            raise ValueError("accuracy_m must be numeric.") from exc
+        if not math.isfinite(acc_val) or acc_val < 0:
+            raise ValueError("accuracy_m must be a non-negative finite number.")
+        accuracy_m = round(acc_val, 2)
+
+    captured_at = str(raw.get("captured_at") or "").strip()
+    if not captured_at:
+        captured_at = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
+
+    location_label = str(raw.get("location_label") or "").strip()[:160]
+    capture_mode = str(raw.get("capture_mode") or "upload").strip().lower()
+    if capture_mode not in ("camera", "upload"):
+        capture_mode = "upload"
+
+    meta: Dict[str, Any] = {
+        "sha256_hex": computed_sha256,
+        "lat": round(lat, 6),
+        "lng": round(lng, 6),
+        "accuracy_m": accuracy_m,
+        "captured_at": captured_at,
+        "location_label": location_label,
+        "capture_mode": capture_mode,
+        "size_bytes": len(raw_bytes),
+    }
+    return meta, image_data_url
+
+
+def _format_evidence_geo(meta: Dict[str, Any]) -> str:
+    parts = [f"{meta['lat']:.6f},{meta['lng']:.6f}"]
+    if meta.get("accuracy_m") is not None:
+        parts.append(f"±{meta['accuracy_m']}m")
+    if meta.get("location_label"):
+        parts.append(str(meta["location_label"]))
+    if meta.get("captured_at"):
+        parts.append(str(meta["captured_at"]))
+    return " | ".join(parts)
 
 
 def _dept_to_origin(dept: str) -> str:
@@ -345,6 +458,32 @@ class SakshiEngine:
         ct = bytes.fromhex(vrow["ciphertext_hex"])
         return decrypt_vault_payload(dek, nonce, ct), False
 
+    def _build_geo_evidence_response(
+        self,
+        origin: str,
+        dept: str,
+        record_id: str,
+        version: int,
+        vault_data: Optional[Dict[str, Any]],
+        is_shredded: bool,
+    ) -> Optional[Dict[str, Any]]:
+        meta_raw = self.db.get_geo_meta(origin, dept, record_id, version)
+        if not meta_raw:
+            return None
+        meta = json.loads(meta_raw)
+        if is_shredded or vault_data is None:
+            return {
+                **meta,
+                "image_data_url": None,
+                "shredded": True,
+            }
+        image_data_url = vault_data.get("geo_photo_data_url")
+        return {
+            **meta,
+            "image_data_url": image_data_url if isinstance(image_data_url, str) else None,
+            "shredded": not isinstance(image_data_url, str),
+        }
+
     # --------------------------------------------------------------- health
     def health(self) -> Dict[str, Any]:
         with self._lock:
@@ -472,6 +611,7 @@ class SakshiEngine:
         fields: Dict[str, str],
         issued_at: Optional[int] = None,
         issuer_authority: Optional[Dict[str, Any]] = None,
+        geo_evidence: Optional[Dict[str, Any]] = None,
     ) -> Dict[str, Any]:
         with self._lock:
             origin = _dept_to_origin(dept)
@@ -487,6 +627,7 @@ class SakshiEngine:
                 fields=fields,
                 issued_at=issued_at,
                 issuer_authority=issuer_authority,
+                geo_evidence=geo_evidence,
             )
 
     def correct_record(
@@ -496,6 +637,7 @@ class SakshiEngine:
         dept: Optional[str] = None,
         issued_at: Optional[int] = None,
         issuer_authority: Optional[Dict[str, Any]] = None,
+        geo_evidence: Optional[Dict[str, Any]] = None,
     ) -> Dict[str, Any]:
         with self._lock:
             origin, resolved_dept = self.resolve_record_location(record_id, dept)
@@ -513,6 +655,7 @@ class SakshiEngine:
                 fields=fields,
                 issued_at=issued_at,
                 issuer_authority=issuer_authority,
+                geo_evidence=geo_evidence,
             )
 
     def revoke_record(
@@ -552,10 +695,19 @@ class SakshiEngine:
         fields: Dict[str, str],
         issued_at: Optional[int] = None,
         issuer_authority: Optional[Dict[str, Any]] = None,
+        geo_evidence: Optional[Dict[str, Any]] = None,
     ) -> Dict[str, Any]:
         str_fields = {str(k): str(v) for k, v in fields.items()}
         if not str_fields:
             raise ValueError("fields must be a non-empty dictionary")
+
+        geo_meta: Optional[Dict[str, Any]] = None
+        geo_photo_data_url: Optional[str] = None
+        if geo_evidence is not None:
+            geo_meta, geo_photo_data_url = validate_and_normalize_geo_evidence(geo_evidence)
+            # Commit ONLY the SHA-256 hash and geo metadata (zero raw image bytes in public log)
+            str_fields["evidence_photo_sha256"] = geo_meta["sha256_hex"]
+            str_fields["evidence_geo"] = _format_evidence_geo(geo_meta)
 
         ts = self._next_ts(issued_at)
         salts = generate_field_salts(str_fields)
@@ -579,8 +731,11 @@ class SakshiEngine:
         # Append to Merkle log
         leaf_idx = self.logs[origin].append(entry_bytes)
 
-        # Encrypt PII + salts into isolated dept_vault
-        dek, nonce, ct = encrypt_vault_payload({"fields": str_fields, "salts": salts})
+        # Encrypt PII + salts (+ optional geo photo bytes) into isolated dept_vault
+        vault_payload: Dict[str, Any] = {"fields": str_fields, "salts": salts}
+        if geo_photo_data_url is not None:
+            vault_payload["geo_photo_data_url"] = geo_photo_data_url
+        dek, nonce, ct = encrypt_vault_payload(vault_payload)
         self.db.upsert_vault_entry(
             dept=dept,
             record_id=record_id,
@@ -602,6 +757,22 @@ class SakshiEngine:
                 version=version,
                 authority_json=json.dumps(stored_authority, ensure_ascii=False),
             )
+
+        # Persist non-PII geo-evidence metadata (image stays strictly inside encrypted vault)
+        geo_evidence_out: Optional[Dict[str, Any]] = None
+        if geo_meta is not None:
+            self.db.upsert_geo_meta(
+                origin=origin,
+                dept=dept,
+                record_id=record_id,
+                version=version,
+                meta_json=json.dumps(geo_meta, ensure_ascii=False),
+            )
+            geo_evidence_out = {
+                **geo_meta,
+                "image_data_url": geo_photo_data_url,
+                "shredded": False,
+            }
 
         # Store Zero-PII entry in public_log_entries
         self.db.insert_log_entry(
@@ -639,6 +810,7 @@ class SakshiEngine:
             "issuer_kid": issuer_kid,
             "issued_at": ts,
             "issuer_authority": stored_authority,
+            "geo_evidence": geo_evidence_out,
             "entry": json.loads(entry_json),
             "checkpoint": cp.to_dict(),
             "smt_root_hex": self.smts[origin].root().hex(),
@@ -686,6 +858,9 @@ class SakshiEngine:
             vault_data, is_shredded = self._vault_plaintext(resolved_dept, record_id, target["version"])
             meta_raw = self.db.get_issuer_meta(origin, resolved_dept, record_id, target["version"])
             issuer_authority = json.loads(meta_raw) if meta_raw else None
+            geo_evidence = self._build_geo_evidence_response(
+                origin, resolved_dept, record_id, target["version"], vault_data, is_shredded
+            )
 
             return {
                 "origin": origin,
@@ -718,6 +893,7 @@ class SakshiEngine:
                 "fields": vault_data["fields"] if vault_data else None,
                 "available_fields": sorted(vault_data["fields"].keys()) if vault_data else [],
                 "issuer_authority": issuer_authority,
+                "geo_evidence": geo_evidence,
                 "history": [
                     {
                         "version": v["version"],
@@ -855,6 +1031,10 @@ class SakshiEngine:
             all_ok = cp_ok and inclusion_ok and issuer_ok and is_latest and is_not_revoked
             meta_raw = self.db.get_issuer_meta(origin, resolved_dept, record_id, target["version"])
             issuer_authority = json.loads(meta_raw) if meta_raw else None
+            vault_data, is_shredded = self._vault_plaintext(resolved_dept, record_id, target["version"])
+            geo_evidence = self._build_geo_evidence_response(
+                origin, resolved_dept, record_id, target["version"], vault_data, is_shredded
+            )
             return {
                 "valid": all_ok,
                 "origin": origin,
@@ -863,6 +1043,7 @@ class SakshiEngine:
                 "version": e["v"],
                 "issuer_kid": e["kid"],
                 "issuer_authority": issuer_authority,
+                "geo_evidence": geo_evidence,
                 "checks": {
                     "checkpoint_signature": cp_ok,
                     "merkle_inclusion": inclusion_ok,

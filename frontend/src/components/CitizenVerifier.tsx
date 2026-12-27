@@ -66,6 +66,7 @@ import { buildVerifyQrUrl, parseVerifyQrTarget } from "@/lib/qr-link";
 import { MerkleTreeViz } from "./MerkleTreeViz";
 import { PrintableCertificate } from "./PrintableCertificate";
 import { IssuerAuthorityCard } from "./IssuerAuthorityCard";
+import { GeoEvidenceCard } from "./GeoEvidenceCard";
 import { CameraQrScanner } from "./CameraQrScanner";
 import { MagneticButton } from "./motion/MagneticButton";
 
@@ -1308,19 +1309,27 @@ export function CitizenVerifier({
                       </div>
                     ) : proof.fields && Object.keys(proof.fields).length > 0 ? (
                       <dl className="mt-5 grid grid-cols-1 gap-3 sm:grid-cols-2">
-                        {Object.entries(proof.fields).map(([k, v]) => (
-                          <div
-                            key={k}
-                            className="rounded-2xl border border-[#0B2E22]/8 bg-[#FAF9F6] px-4 py-3 transition-colors hover:border-[#0B2E22]/18 hover:bg-white"
-                          >
-                            <dt className="text-[10.5px] font-bold uppercase tracking-wider text-[#0B2E22]/52">
-                              {formatFieldLabel(k)}
-                            </dt>
-                            <dd className="mt-0.5 break-words text-sm font-extrabold text-[#0B2E22]">
-                              {v}
-                            </dd>
-                          </div>
-                        ))}
+                        {Object.entries(proof.fields)
+                          .filter(
+                            ([k]) =>
+                              !(
+                                proof.geo_evidence &&
+                                (k === "evidence_photo_sha256" || k === "evidence_geo")
+                              )
+                          )
+                          .map(([k, v]) => (
+                            <div
+                              key={k}
+                              className="rounded-2xl border border-[#0B2E22]/8 bg-[#FAF9F6] px-4 py-3 transition-colors hover:border-[#0B2E22]/18 hover:bg-white"
+                            >
+                              <dt className="text-[10.5px] font-bold uppercase tracking-wider text-[#0B2E22]/52">
+                                {formatFieldLabel(k)}
+                              </dt>
+                              <dd className="mt-0.5 break-words text-sm font-extrabold text-[#0B2E22]">
+                                {v}
+                              </dd>
+                            </div>
+                          ))}
                       </dl>
                     ) : (
                       <p className="mt-5 text-sm text-[#0B2E22]/60">{t("common.noData")}</p>
@@ -1335,6 +1344,11 @@ export function CitizenVerifier({
                     issuedAt={proof.entry.at}
                     keyIdOverride={proof.entry.kid}
                   />
+                )}
+
+                {/* 2.6 Officer-Attested Geo-Evidence (optional) */}
+                {proof.geo_evidence && (
+                  <GeoEvidenceCard evidence={proof.geo_evidence} />
                 )}
 
                 {/* 3. Three Calm Checkmarks Pill Strip (Zero raw hex) */}

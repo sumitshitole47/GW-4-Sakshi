@@ -18,6 +18,30 @@ export interface IssuerAuthority {
   key_id: string;
 }
 
+export interface GeoEvidenceInput {
+  image_data_url: string;
+  sha256_hex: string;
+  lat: number;
+  lng: number;
+  accuracy_m?: number | null;
+  captured_at: string;
+  location_label: string;
+  capture_mode: "camera" | "upload";
+}
+
+export interface GeoEvidencePayload {
+  sha256_hex: string;
+  lat: number;
+  lng: number;
+  accuracy_m?: number | null;
+  captured_at: string;
+  location_label: string;
+  capture_mode: "camera" | "upload" | string;
+  size_bytes?: number;
+  image_data_url: string | null;
+  shredded: boolean;
+}
+
 export interface OfficerProfile {
   officer_id: string;
   name: string;
@@ -406,6 +430,7 @@ export interface RecordProofResponse {
   fields: Record<string, string> | null;
   available_fields: string[];
   issuer_authority?: IssuerAuthority | null;
+  geo_evidence?: GeoEvidencePayload | null;
   history: RecordHistoryItem[];
 }
 
@@ -460,6 +485,7 @@ export interface RecordMutationResponse {
   issuer_kid: string;
   issued_at: number;
   issuer_authority?: IssuerAuthority | null;
+  geo_evidence?: GeoEvidencePayload | null;
   entry: LogEntryObj;
   checkpoint: CheckpointDict;
   smt_root_hex: string;
@@ -471,12 +497,14 @@ export interface IssueRecordRequest {
   record_id: string;
   fields: Record<string, string>;
   issued_at?: number;
+  geo_evidence?: GeoEvidenceInput | null;
 }
 
 export interface CorrectRecordRequest {
   fields: Record<string, string>;
   dept?: string;
   issued_at?: number;
+  geo_evidence?: GeoEvidenceInput | null;
 }
 
 export interface RevokeRecordRequest {
@@ -520,6 +548,7 @@ export interface OnlineVerifyResponse {
   version: number;
   issuer_kid?: string;
   issuer_authority?: IssuerAuthority | null;
+  geo_evidence?: GeoEvidencePayload | null;
   checks: {
     checkpoint_signature: boolean;
     merkle_inclusion: boolean;

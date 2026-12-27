@@ -16,6 +16,7 @@ import type { RecordProofResponse } from "@/lib/api";
 import { useDeptLabel, useI18n } from "@/lib/i18n";
 import { buildVerifyQrUrl } from "@/lib/qr-link";
 import { IssuerAuthorityCard } from "@/components/IssuerAuthorityCard";
+import { GeoEvidenceCard } from "@/components/GeoEvidenceCard";
 import { MagneticButton } from "@/components/motion/MagneticButton";
 
 export interface PrintableCertificateProps {
@@ -160,7 +161,7 @@ export function PrintableCertificate({
                   {t("verifyPage.footerNote")}
                 </div>
 
-                <div className="space-y-5 p-6 sm:p-7">
+                <div className={proof.geo_evidence ? "space-y-3.5 p-5 sm:p-6" : "space-y-5 p-6 sm:p-7"}>
                   {/* Certificate Masthead */}
                   <div className="flex flex-wrap items-start justify-between gap-4 border-b border-[#0B2E22]/12 pb-4">
                     <div className="flex items-start gap-3">
@@ -256,20 +257,28 @@ export function PrintableCertificate({
                         </div>
                       </div>
                     ) : proof.fields && Object.keys(proof.fields).length > 0 ? (
-                      <dl className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
-                        {Object.entries(proof.fields).map(([k, v]) => (
-                          <div
-                            key={k}
-                            className="rounded-xl border border-[#0B2E22]/10 bg-white px-3.5 py-2.5"
-                          >
-                            <dt className="text-[10px] font-bold uppercase tracking-wide text-[#0B2E22]/55">
-                              {formatFieldLabel(k)}
-                            </dt>
-                            <dd className="mt-0.5 break-words text-sm font-bold text-[#0B2E22]">
-                              {v}
-                            </dd>
-                          </div>
-                        ))}
+                      <dl className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+                        {Object.entries(proof.fields)
+                          .filter(
+                            ([k]) =>
+                              !(
+                                proof.geo_evidence &&
+                                (k === "evidence_photo_sha256" || k === "evidence_geo")
+                              )
+                          )
+                          .map(([k, v]) => (
+                            <div
+                              key={k}
+                              className="rounded-xl border border-[#0B2E22]/10 bg-white px-3.5 py-2"
+                            >
+                              <dt className="text-[10px] font-bold uppercase tracking-wide text-[#0B2E22]/55">
+                                {formatFieldLabel(k)}
+                              </dt>
+                              <dd className="mt-0.5 break-words text-sm font-bold text-[#0B2E22]">
+                                {v}
+                              </dd>
+                            </div>
+                          ))}
                       </dl>
                     ) : (
                       <div className="rounded-xl border border-dashed border-[#0B2E22]/20 p-4 text-center text-xs text-[#0B2E22]/60">
@@ -277,6 +286,11 @@ export function PrintableCertificate({
                       </div>
                     )}
                   </div>
+
+                  {/* Compact Print-Friendly Geo-Evidence Block (optional) */}
+                  {proof.geo_evidence && (
+                    <GeoEvidenceCard variant="print" evidence={proof.geo_evidence} />
+                  )}
 
                   {/* Formal Government Signature & Office Seal Block */}
                   {proof.issuer_authority && (

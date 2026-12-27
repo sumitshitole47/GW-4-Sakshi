@@ -31,6 +31,7 @@ import {
   XCircle,
 } from "lucide-react";
 import {
+  type GeoEvidenceInput,
   type KeyRecordPublic,
   type OfficerProfile,
   type RecordProofResponse,
@@ -54,6 +55,7 @@ import { useI18n } from "@/lib/i18n";
 import { buildVerifyQrUrl } from "@/lib/qr-link";
 import { OfficerLoginGate } from "./OfficerLoginGate";
 import { PrintableCertificate } from "./PrintableCertificate";
+import { GeoPhotoCapture } from "./GeoPhotoCapture";
 import { MagneticButton } from "./motion/MagneticButton";
 import { SpotlightBentoCard } from "./motion/SpotlightBentoCard";
 
@@ -271,6 +273,7 @@ export function DepartmentConsole({
   ]);
   const [issuing, setIssuing] = useState(false);
   const [issueError, setIssueError] = useState<string | null>(null);
+  const [issueGeoEvidence, setIssueGeoEvidence] = useState<GeoEvidenceInput | null>(null);
 
   // Record table filters
   const [searchQuery, setSearchQuery] = useState("");
@@ -279,6 +282,7 @@ export function DepartmentConsole({
   // Modals
   const [correctTarget, setCorrectTarget] = useState<RecordSummary | null>(null);
   const [correctRows, setCorrectRows] = useState<KeyValueRow[]>([]);
+  const [correctGeoEvidence, setCorrectGeoEvidence] = useState<GeoEvidenceInput | null>(null);
   const [correctLoading, setCorrectLoading] = useState(false);
   const [correctSubmitting, setCorrectSubmitting] = useState(false);
   const [correctError, setCorrectError] = useState<string | null>(null);
@@ -498,21 +502,33 @@ export function DepartmentConsole({
 
   const publicPreviewJson = useMemo(() => {
     const fieldCount = Object.keys(previewFields).length;
-    return {
+    const base: Record<string, unknown> = {
       dept: issueDept,
       rid: issueRecordId.trim() || "7-12/PUNE/2026/9001",
       v: 1,
       status: "ISSUED",
       commit:
         fieldCount > 0
-          ? `<sha256 salted hash of ${fieldCount} field${fieldCount === 1 ? "" : "s"}>`
+          ? `<sha256 salted hash of ${fieldCount + (issueGeoEvidence ? 2 : 0)} field${fieldCount + (issueGeoEvidence ? 2 : 0) === 1 ? "" : "s"}>`
           : "<sha256 salted commitment>",
       prev: "",
       at: "<unix timestamp>",
       kid: activeIssuerKidForDept,
       isig: "<ed25519 signature hex>",
     };
-  }, [issueDept, issueRecordId, previewFields, activeIssuerKidForDept]);
+    if (issueGeoEvidence) {
+      base.evidence_photo_sha256 = `${issueGeoEvidence.sha256_hex.slice(0, 16)}…${issueGeoEvidence.sha256_hex.slice(-8)}`;
+      base.evidence_geo = `${issueGeoEvidence.lat.toFixed(4)}, ${issueGeoEvidence.lng.toFixed(4)} (${issueGeoEvidence.location_label})`;
+    }
+    return base;
+  }, [issueDept, issueRecordId, previewFields, activeIssuerKidForDept, issueGeoEvidence]);
+
+  const issuePhotoSizeKb = useMemo(() => {
+    if (!issueGeoEvidence) return null;
+    const comma = issueGeoEvidence.image_data_url.indexOf(",");
+    const b64 = comma >= 0 ? issueGeoEvidence.image_data_url.slice(comma + 1) : issueGeoEvidence.image_data_url;
+    return ((b64.length * 3) / 4 / 1024).toFixed(1);
+  }, [issueGeoEvidence]);
 
   const stats = useMemo(() => {
     const activeKeys = keys.filter((k) => k.is_active).length;
@@ -559,6 +575,7 @@ export function DepartmentConsole({
         dept: issueDept,
         record_id: rid,
         fields,
+        geo_evidence: issueGeoEvidence,
       });
       showToast({
         kind: "success",
@@ -576,6 +593,7 @@ export function DepartmentConsole({
       });
       setIssueRecordId("");
       setIssueRows([makeRow("", "")]);
+      setIssueGeoEvidence(null);
       await fetchAll(false);
       onDataChanged?.();
     } catch (err) {
@@ -590,6 +608,7 @@ export function DepartmentConsole({
   const openCorrectModal = async (rec: RecordSummary) => {
     setCorrectTarget(rec);
     setCorrectError(null);
+    setCorrectGeoEvidence(null);
     setCorrectRows([makeRow("", "")]);
     setCorrectLoading(true);
     try {
@@ -598,8 +617,13 @@ export function DepartmentConsole({
         version: rec.latest_version,
       });
       if (proof.fields && Object.keys(proof.fields).length > 0) {
+        const filtered = Object.entries(proof.fields).filter(
+          ([k]) => k !== "evidence_photo_sha256" && k !== "evidence_geo"
+        );
         setCorrectRows(
-          Object.entries(proof.fields).map(([k, v]) => makeRow(k, v))
+          filtered.length > 0
+            ? filtered.map(([k, v]) => makeRow(k, v))
+            : [makeRow("", "")]
         );
       } else {
         setCorrectRows([makeRow("", "")]);
@@ -627,7 +651,7 @@ export function DepartmentConsole({
     try {
       const res = await correctRecord(
         correctTarget.record_id,
-        { fields, dept: correctTarget.dept },
+        { fields, dept: correctTarget.dept, geo_evidence: correctGeoEvidence },
         correctTarget.dept
       );
       showToast({
@@ -1356,6 +1380,11 @@ export function DepartmentConsole({
                     </div>
                   </div>
 
+                  <GeoPhotoCapture
+                    value={issueGeoEvidence}
+                    onChange={setIssueGeoEvidence}
+                  />
+
                   {issueError && (
                     <div className="rounded-2xl border border-[#FF3B30]/35 bg-[#FFF5F5] px-3.5 py-2.5 text-xs font-bold text-[#B42318]">
                       {issueError}
@@ -1423,26 +1452,40 @@ export function DepartmentConsole({
                     </span>
                   </div>
                   <div className="p-4">
-                    {Object.keys(previewFields).length === 0 ? (
+                    {Object.keys(previewFields).length === 0 && !issueGeoEvidence ? (
                       <p className="text-xs text-[#0B2E22]/55">
                         {t("console.vaultEmpty")}
                       </p>
                     ) : (
-                      <dl className="grid grid-cols-2 gap-2">
-                        {Object.entries(previewFields).map(([k, v]) => (
-                          <div
-                            key={k}
-                            className="rounded-2xl border border-[#0B2E22]/8 bg-[#FAF9F6] px-3 py-2"
-                          >
-                            <dt className="truncate font-mono text-[10px] text-[#0B2E22]/50">
-                              {k}
-                            </dt>
-                            <dd className="truncate text-xs font-extrabold text-[#0B2E22]">
-                              {v || "—"}
-                            </dd>
+                      <div className="space-y-2.5">
+                        {Object.keys(previewFields).length > 0 && (
+                          <dl className="grid grid-cols-2 gap-2">
+                            {Object.entries(previewFields).map(([k, v]) => (
+                              <div
+                                key={k}
+                                className="rounded-2xl border border-[#0B2E22]/8 bg-[#FAF9F6] px-3 py-2"
+                              >
+                                <dt className="truncate font-mono text-[10px] text-[#0B2E22]/50">
+                                  {k}
+                                </dt>
+                                <dd className="truncate text-xs font-extrabold text-[#0B2E22]">
+                                  {v || "—"}
+                                </dd>
+                              </div>
+                            ))}
+                          </dl>
+                        )}
+                        {issueGeoEvidence && (
+                          <div className="flex items-center justify-between gap-2 rounded-2xl border border-emerald-300/70 bg-emerald-50 px-3 py-2.5">
+                            <span className="font-mono text-[11px] font-extrabold text-[#0B2E22]">
+                              [{t("geo.vaultPhotoLabel")} · {issuePhotoSizeKb} KB]
+                            </span>
+                            <span className="font-mono text-[9.5px] font-bold text-[#15803D]">
+                              {t("geo.vaultPhotoTag")}
+                            </span>
                           </div>
-                        ))}
-                      </dl>
+                        )}
+                      </div>
                     )}
                   </div>
                 </div>
@@ -1790,6 +1833,11 @@ export function DepartmentConsole({
                     </div>
                   </div>
                 )}
+                <GeoPhotoCapture
+                  compact
+                  value={correctGeoEvidence}
+                  onChange={setCorrectGeoEvidence}
+                />
                 {correctError && (
                   <div className="rounded-2xl border border-[#FF3B30]/35 bg-[#FFF5F5] px-3 py-2 text-xs font-bold text-[#B42318]">
                     {correctError}
