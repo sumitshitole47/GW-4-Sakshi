@@ -1,18 +1,21 @@
 "use client";
 
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useRouter } from "next/navigation";
 import { AnimatePresence, motion } from "framer-motion";
 import { QRCodeSVG } from "qrcode.react";
 import jsQR from "jsqr";
 import {
   AlertTriangle,
   ArrowRight,
+  Camera,
   Check,
   CheckCircle2,
   ChevronDown,
   ChevronRight,
   Copy,
   Database,
+  ExternalLink,
   EyeOff,
   FileCode2,
   FileText,
@@ -59,8 +62,11 @@ import {
   type OfflineCheckpoint,
 } from "@/lib/crypto-offline";
 import { useDeptLabel, useI18n, type Locale } from "@/lib/i18n";
+import { buildVerifyQrUrl, parseVerifyQrTarget } from "@/lib/qr-link";
 import { MerkleTreeViz } from "./MerkleTreeViz";
 import { PrintableCertificate } from "./PrintableCertificate";
+import { IssuerAuthorityCard } from "./IssuerAuthorityCard";
+import { CameraQrScanner } from "./CameraQrScanner";
 import { MagneticButton } from "./motion/MagneticButton";
 
 export interface CitizenVerifierProps {
@@ -315,6 +321,7 @@ export function CitizenVerifier({
   selectedDept,
 }: CitizenVerifierProps) {
   const { locale, t } = useI18n();
+  const router = useRouter();
   const c = LOCAL_COPY[locale];
 
   const [records, setRecords] = useState<RecordSummary[]>([]);
@@ -337,6 +344,7 @@ export function CitizenVerifier({
   const [offlineModalOpen, setOfflineModalOpen] = useState(false);
   const [disclosureModalOpen, setDisclosureModalOpen] = useState(false);
   const [printModalOpen, setPrintModalOpen] = useState(false);
+  const [scannerOpen, setScannerOpen] = useState(false);
 
   // Offline QR Check modal state
   const [bundleInput, setBundleInput] = useState("");
@@ -661,6 +669,66 @@ export function CitizenVerifier({
     []
   );
 
+  const handleCameraScan = useCallback(
+    async (decodedText: string) => {
+      const target = parseVerifyQrTarget(decodedText);
+      if (target.id) {
+        const match = records.find((r) => r.record_id === target.id);
+        if (match) {
+          setLoadingProof(true);
+          setProofError(null);
+          setDeptFilter("ALL");
+          setActiveKey(makeRecordKey(match.dept, match.record_id));
+          setActiveVersion(target.v);
+          return;
+        }
+        // Record not in local list yet -> jump straight to /verify page
+        const params = new URLSearchParams();
+        params.set("id", target.id);
+        if (target.v) params.set("v", String(target.v));
+        if (target.cp) params.set("cp", target.cp);
+        router.push(`/verify?${params.toString()}`);
+        return;
+      }
+
+      if (target.cp) {
+        setOfflineModalOpen(true);
+        setOfflineBusy(true);
+        const t0 = performance.now();
+        try {
+          const cp = parseCompactCheckpointQR(target.cp);
+          const pubKey = lookupCachedLogKey(cp);
+          if (!pubKey) {
+            throw new Error(t("offline.noCachedKeys"));
+          }
+          const checkpointOk = await verifyCheckpointOffline(cp, pubKey);
+          setOfflineOutcome({
+            ok: checkpointOk,
+            ms: performance.now() - t0,
+            mode: "qr",
+            checkpointOk,
+            inclusionOk: null,
+            message: checkpointOk ? c.qrDecodedOk : t("offline.resultFail"),
+            origin: cp.origin,
+            size: cp.size,
+          });
+        } catch (err) {
+          setOfflineOutcome({
+            ok: false,
+            ms: performance.now() - t0,
+            mode: "qr",
+            checkpointOk: false,
+            inclusionOk: null,
+            message: err instanceof Error ? err.message : c.qrInvalidFile,
+          });
+        } finally {
+          setOfflineBusy(false);
+        }
+      }
+    },
+    [c.qrDecodedOk, c.qrInvalidFile, lookupCachedLogKey, records, router, t]
+  );
+
   const openOfflineModal = () => {
     if (proof) {
       setBundleInput(JSON.stringify(buildCurrentBundle(proof), null, 2));
@@ -910,17 +978,28 @@ export function CitizenVerifier({
               </h2>
               <p className="text-[11px] text-[#0B2E22]/55">{c.inboxHint}</p>
             </div>
-            <button
-              type="button"
-              onClick={() => void refreshRecords()}
-              disabled={loadingRecords}
-              title={t("common.refresh")}
-              className="flex h-8 w-8 cursor-pointer items-center justify-center rounded-full border border-[#0B2E22]/12 bg-[#F1F2EE] text-[#0B2E22] transition hover:bg-[#0B2E22] hover:text-[#E1FF04] disabled:opacity-50"
-            >
-              <RefreshCw
-                className={`h-3.5 w-3.5 ${loadingRecords ? "animate-spin" : ""}`}
-              />
-            </button>
+            <div className="flex shrink-0 items-center gap-1.5">
+              <button
+                type="button"
+                onClick={() => setScannerOpen(true)}
+                title={t("scanner.title")}
+                className="inline-flex h-8 shrink-0 cursor-pointer items-center gap-1 whitespace-nowrap rounded-full bg-[#0B2E22] px-3 text-[11px] font-bold text-[#E1FF04] transition hover:bg-[#144333]"
+              >
+                <Camera className="h-3.5 w-3.5 shrink-0" />
+                <span>{t("scanner.btnScan")}</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => void refreshRecords()}
+                disabled={loadingRecords}
+                title={t("common.refresh")}
+                className="flex h-8 w-8 cursor-pointer items-center justify-center rounded-full border border-[#0B2E22]/12 bg-[#F1F2EE] text-[#0B2E22] transition hover:bg-[#0B2E22] hover:text-[#E1FF04] disabled:opacity-50"
+              >
+                <RefreshCw
+                  className={`h-3.5 w-3.5 ${loadingRecords ? "animate-spin" : ""}`}
+                />
+              </button>
+            </div>
           </div>
 
           {/* Pill Search Bar */}
@@ -1249,6 +1328,15 @@ export function CitizenVerifier({
                   </div>
                 </div>
 
+                {/* 2.5 Verified Issuing Officer & Office Stamp */}
+                {proof.issuer_authority && (
+                  <IssuerAuthorityCard
+                    authority={proof.issuer_authority}
+                    issuedAt={proof.entry.at}
+                    keyIdOverride={proof.entry.kid}
+                  />
+                )}
+
                 {/* 3. Three Calm Checkmarks Pill Strip (Zero raw hex) */}
                 <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
                   <div className="flex items-center gap-2.5 rounded-full border border-[#0B2E22]/10 bg-white px-4 py-3 shadow-[0_8px_22px_-16px_rgba(11,46,34,0.2)]">
@@ -1323,6 +1411,11 @@ export function CitizenVerifier({
                     {t("cert.btnPrint")}
                   </MagneticButton>
                 </div>
+
+                {/* Subtle honest civic registry disclosure */}
+                <p className="pt-1 text-center text-[11px] font-medium text-[#0B2E22]/50">
+                  {t("verifyPage.footerNote")}
+                </p>
               </motion.div>
             )}
           </AnimatePresence>
@@ -1530,16 +1623,34 @@ export function CitizenVerifier({
                 <div className="grid grid-cols-1 gap-4 sm:grid-cols-12">
                   {proof && (
                     <div className="flex flex-col items-center justify-center rounded-[24px] border border-[#0B2E22]/10 bg-white p-4 sm:col-span-5">
-                      <div className="rounded-2xl border border-[#0B2E22]/10 bg-white p-2.5">
+                      <div className="rounded-2xl border border-[#0B2E22]/10 bg-white p-2">
                         <QRCodeSVG
-                          value={proof.checkpoint.qr_payload}
-                          size={140}
-                          level="M"
+                          value={buildVerifyQrUrl({
+                            recordId: proof.record_id,
+                            version: proof.version,
+                            checkpointPayload: proof.checkpoint.qr_payload,
+                          })}
+                          size={150}
+                          level="L"
+                          includeMargin={true}
                           bgColor="#FFFFFF"
                           fgColor="#0B2E22"
                         />
                       </div>
-                      <p className="mt-2 font-mono text-[10px] font-bold text-[#0B2E22]/65">
+                      <a
+                        href={buildVerifyQrUrl({
+                          recordId: proof.record_id,
+                          version: proof.version,
+                          checkpointPayload: proof.checkpoint.qr_payload,
+                        })}
+                        target="_blank"
+                        rel="noreferrer"
+                        className="mt-2 inline-flex items-center gap-1 rounded-full bg-[#0B2E22]/8 px-2.5 py-0.5 font-mono text-[10px] font-bold text-[#0B2E22] hover:bg-[#0B2E22] hover:text-[#E1FF04]"
+                      >
+                        <ExternalLink className="h-2.5 w-2.5" />
+                        Open /verify link
+                      </a>
+                      <p className="mt-1 font-mono text-[10px] font-bold text-[#0B2E22]/55">
                         {proof.checkpoint.compact_bytes} B · {proof.checkpoint.qr_payload.length} chars
                       </p>
                     </div>
@@ -1899,6 +2010,12 @@ export function CitizenVerifier({
         onClose={() => setPrintModalOpen(false)}
         proof={proof}
         verdictTone={verdict?.tone ?? "emerald"}
+      />
+
+      <CameraQrScanner
+        open={scannerOpen}
+        onClose={() => setScannerOpen(false)}
+        onScan={(text) => void handleCameraScan(text)}
       />
     </div>
   );

@@ -480,3 +480,79 @@ def test_rbac_auth_lifecycle_and_dept_isolation(client_and_db: tuple[TestClient,
     )
     assert admin_rot.status_code == 200
 
+
+def test_issuer_authority_metadata_seeded_issued_and_shredded(
+    client_and_db: tuple[TestClient, Path]
+) -> None:
+    client, _ = client_and_db
+
+    # 1. Seeded MH and KA records all include complete issuer_authority
+    records = client.get("/api/records").json()["records"]
+    assert len(records) == 10
+    for rec in records:
+        auth = rec["issuer_authority"]
+        assert auth is not None
+        for field in (
+            "officer_id",
+            "officer_name",
+            "designation",
+            "department_full_name",
+            "office_name",
+            "office_address",
+            "location",
+            "key_id",
+        ):
+            assert auth.get(field), f"Missing {field} on {rec['record_id']}"
+
+    ka_rec = next(r for r in records if r["dept"] == "KA-BHOOMI")
+    assert ka_rec["issuer_authority"]["officer_name"] == "K. Vishwanath"
+    assert "Kandaya Bhavan" in ka_rec["issuer_authority"]["office_address"]
+
+    # 2. GET /api/verify/online, POST /api/verify/online, and proof return issuer_authority
+    get_v = client.get(
+        "/api/verify/online",
+        params={"record_id": "7-12/PUNE/2026/0042", "version": 2},
+    )
+    assert get_v.status_code == 200
+    assert get_v.json()["issuer_authority"]["officer_name"] == "Rajesh Kulkarni"
+    assert "Tehsildar" in get_v.json()["issuer_authority"]["designation"]
+    assert "Bund Garden Road" in get_v.json()["issuer_authority"]["office_address"]
+
+    post_v = client.post(
+        "/api/verify/online",
+        json={"record_id": "7-12/PUNE/2026/0042", "version": 2},
+    )
+    assert post_v.status_code == 200
+    assert post_v.json()["issuer_authority"]["officer_id"] == "MH-REV-01"
+
+    proof_v = client.get("/api/records/7-12/PUNE/2026/0042/proof")
+    assert proof_v.status_code == 200
+    assert proof_v.json()["issuer_authority"]["office_name"] == "Tehsildar Office, Haveli Taluka"
+
+    # 3. Newly issued record binds to the authenticated officer persona (Dr. Anjali Rao issuing REV-LAND)
+    admin_headers = _login_headers(client, "MH-ADMIN-01", "sakshi-admin-2027")
+    issued = client.post(
+        "/api/records/issue",
+        headers=admin_headers,
+        json={
+            "dept": "REV-LAND",
+            "record_id": "7-12/ADMIN/2026/5555",
+            "fields": {"owner_name": "Sunita Jadhav (Synthetic)", "survey_number": "12/A"},
+        },
+    )
+    assert issued.status_code == 201
+    ia = issued.json()["issuer_authority"]
+    assert ia["officer_id"] == "MH-ADMIN-01"
+    assert ia["officer_name"] == "Dr. Anjali Rao"
+    assert "Nariman Point" in ia["office_address"]
+    assert ia["key_id"] == "mh-rev-land-key-1"
+
+    # 4. Crypto-shredding removes citizen PII but preserves public issuing officer metadata
+    shred = client.post("/api/records/7-12/ADMIN/2026/5555/shred", headers=admin_headers)
+    assert shred.status_code == 200
+    shredded_proof = client.get("/api/records/7-12/ADMIN/2026/5555/proof").json()
+    assert shredded_proof["is_shredded"] is True
+    assert shredded_proof["fields"] is None
+    assert shredded_proof["issuer_authority"]["officer_name"] == "Dr. Anjali Rao"
+    assert "Mantralaya State Trust Authority" in shredded_proof["issuer_authority"]["office_name"]
+

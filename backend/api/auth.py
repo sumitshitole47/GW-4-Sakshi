@@ -28,8 +28,13 @@ DEMO_OFFICERS: List[Dict[str, Any]] = [
     {
         "officer_id": "MH-REV-01",
         "passcode": "sakshi-rev-2027",
-        "name": "Rajesh Kulkarni (Synthetic)",
+        "name": "Rajesh Kulkarni",
         "title": "Tehsildar / Revenue Officer — Pune",
+        "designation": "Tehsildar (Class-I Revenue Officer)",
+        "department_full_name": "Revenue & Forest Department, Government of Maharashtra",
+        "office_name": "Tehsildar Office, Haveli Taluka",
+        "office_address": "Collectorate Compound, Bund Garden Road, Camp, Pune – 411001",
+        "location": "Pune, Maharashtra",
         "role": "DEPT_OFFICER",
         "allowed_depts": ["REV-LAND"],
         "bound_key_id": "mh-rev-land-key-1",
@@ -37,8 +42,13 @@ DEMO_OFFICERS: List[Dict[str, Any]] = [
     {
         "officer_id": "MH-RTI-01",
         "passcode": "sakshi-rti-2027",
-        "name": "Meera Joshi (Synthetic)",
+        "name": "Meera Joshi",
         "title": "Public Information Officer (PIO)",
+        "designation": "Public Information Officer (PIO)",
+        "department_full_name": "General Administration Department (RTI Cell), Govt. of Maharashtra",
+        "office_name": "District Collectorate RTI Wing",
+        "office_address": "3rd Floor, New Administrative Building, Opp. Council Hall, Pune – 411001",
+        "location": "Pune, Maharashtra",
         "role": "DEPT_OFFICER",
         "allowed_depts": ["RTI-REPLY"],
         "bound_key_id": "mh-rti-reply-key-1",
@@ -46,8 +56,13 @@ DEMO_OFFICERS: List[Dict[str, Any]] = [
     {
         "officer_id": "MH-MUN-01",
         "passcode": "sakshi-mun-2027",
-        "name": "Suresh Patil (Synthetic)",
+        "name": "Suresh Patil",
         "title": "Municipal Registrar — PMC",
+        "designation": "Sub-Registrar of Births, Deaths & Civic Certificates",
+        "department_full_name": "Pune Municipal Corporation (PMC)",
+        "office_name": "PMC Main Civic Facilitation Center",
+        "office_address": "Shivajinagar, Near Mangala Theatre, Pune – 411005",
+        "location": "Pune, Maharashtra",
         "role": "DEPT_OFFICER",
         "allowed_depts": ["MUN-CERT"],
         "bound_key_id": "mh-mun-cert-key-1",
@@ -55,8 +70,13 @@ DEMO_OFFICERS: List[Dict[str, Any]] = [
     {
         "officer_id": "MH-PWD-01",
         "passcode": "sakshi-pwd-2027",
-        "name": "Vikram Deshmukh (Synthetic)",
+        "name": "Vikram Deshmukh",
         "title": "Executive Engineer — PWD Tenders",
+        "designation": "Executive Engineer (Public Works)",
+        "department_full_name": "Public Works Department (PWD), Government of Maharashtra",
+        "office_name": "PWD Pune Division Office",
+        "office_address": "Central Building Annexe, Near Sassoon Hospital, Pune – 411001",
+        "location": "Pune, Maharashtra",
         "role": "DEPT_OFFICER",
         "allowed_depts": ["TENDER-PWD"],
         "bound_key_id": "mh-tender-pwd-key-1",
@@ -64,17 +84,66 @@ DEMO_OFFICERS: List[Dict[str, Any]] = [
     {
         "officer_id": "MH-ADMIN-01",
         "passcode": "sakshi-admin-2027",
-        "name": "Dr. Anjali Rao (Synthetic)",
+        "name": "Dr. Anjali Rao",
         "title": "Chief Nodal Officer (All Depts + Keys)",
+        "designation": "Chief Nodal Officer (State Digital Trust Cell)",
+        "department_full_name": "Directorate of Information Technology, Govt. of Maharashtra",
+        "office_name": "Mantralaya State Trust Authority",
+        "office_address": "Annex Building, Madam Cama Road, Nariman Point, Mumbai – 400032",
+        "location": "Mumbai, Maharashtra",
         "role": "CHIEF_ADMIN",
         "allowed_depts": ["REV-LAND", "RTI-REPLY", "MUN-CERT", "TENDER-PWD"],
         "bound_key_id": "mh-log-key-1",
     },
 ]
 
+KA_BHOOMI_AUTHORITY: Dict[str, Any] = {
+    "officer_id": "KA-BHOOMI-01",
+    "name": "K. Vishwanath",
+    "designation": "Tahsildar (Bhoomi Land Records)",
+    "department_full_name": "Department of Revenue, Government of Karnataka",
+    "office_name": "Taluk Office, Bengaluru North",
+    "office_address": "Kandaya Bhavan, K.G. Road, Bengaluru – 560009",
+    "location": "Bengaluru, Karnataka",
+    "bound_key_id": "ka-ka-bhoomi-key-1",
+}
+
 _OFFICERS_BY_ID: Dict[str, Dict[str, Any]] = {
     o["officer_id"]: o for o in DEMO_OFFICERS
 }
+
+_DEFAULT_DEPT_OFFICER_MAP: Dict[str, Dict[str, Any]] = {
+    "REV-LAND": _OFFICERS_BY_ID["MH-REV-01"],
+    "RTI-REPLY": _OFFICERS_BY_ID["MH-RTI-01"],
+    "MUN-CERT": _OFFICERS_BY_ID["MH-MUN-01"],
+    "TENDER-PWD": _OFFICERS_BY_ID["MH-PWD-01"],
+    "PWD-TENDER": _OFFICERS_BY_ID["MH-PWD-01"],
+    "KA-BHOOMI": KA_BHOOMI_AUTHORITY,
+}
+
+
+def build_issuer_authority(
+    officer: Dict[str, Any],
+    key_id: Optional[str] = None,
+) -> Dict[str, Any]:
+    return {
+        "officer_id": officer["officer_id"],
+        "officer_name": officer.get("name") or officer.get("officer_name", ""),
+        "designation": officer.get("designation", officer.get("title", "")),
+        "department_full_name": officer.get("department_full_name", ""),
+        "office_name": officer.get("office_name", ""),
+        "office_address": officer.get("office_address", ""),
+        "location": officer.get("location", ""),
+        "key_id": key_id or officer.get("bound_key_id", ""),
+    }
+
+
+def resolve_default_issuer_authority(
+    dept: str,
+    key_id: Optional[str] = None,
+) -> Dict[str, Any]:
+    persona = _DEFAULT_DEPT_OFFICER_MAP.get(dept) or _OFFICERS_BY_ID["MH-ADMIN-01"]
+    return build_issuer_authority(persona, key_id=key_id or persona.get("bound_key_id", ""))
 
 
 def public_officer_dict(officer: Dict[str, Any], include_demo_passcode: bool = False) -> Dict[str, Any]:
@@ -82,6 +151,11 @@ def public_officer_dict(officer: Dict[str, Any], include_demo_passcode: bool = F
         "officer_id": officer["officer_id"],
         "name": officer["name"],
         "title": officer["title"],
+        "designation": officer["designation"],
+        "department_full_name": officer["department_full_name"],
+        "office_name": officer["office_name"],
+        "office_address": officer["office_address"],
+        "location": officer["location"],
         "role": officer["role"],
         "allowed_depts": list(officer["allowed_depts"]),
         "bound_key_id": officer["bound_key_id"],

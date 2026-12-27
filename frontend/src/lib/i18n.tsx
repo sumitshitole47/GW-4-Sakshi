@@ -597,6 +597,57 @@ const EN_STRINGS: Record<string, string> = {
   "auth.requiresAdmin": "Requires Chief Admin for LOG key",
   "auth.roleAdmin": "CHIEF ADMIN",
   "auth.roleOfficer": "DEPT OFFICER",
+
+  // Issuing Officer & Office Seal
+  "issuer.sectionLabel": "Verified Issuing Authority",
+  "issuer.sealBadge": "Digitally Signed",
+  "issuer.signedBy": "Digitally Signed By",
+  "issuer.department": "Issuing Department",
+  "issuer.officeAddress": "Issuing Office & Address",
+  "issuer.sealLine1": "DIGITALLY SIGNED",
+  "issuer.sealLine2": "& LOGGED",
+
+  // Camera QR Scanner
+  "scanner.btnScan": "Scan QR",
+  "scanner.title": "Scan Official QR Code",
+  "scanner.subtitle": "Point your camera at any printed or on-screen certificate QR",
+  "scanner.starting": "Starting camera…",
+  "scanner.permissionDenied": "Camera access was denied. Upload a photo or screenshot of the QR code below.",
+  "scanner.cameraUnavailable": "No camera detected on this device or browser. Upload a QR image below.",
+  "scanner.noQrInImage": "No valid QR code found in that image. Try a clearer crop.",
+  "scanner.fallbackHint": "Prefer a file?",
+  "scanner.uploadImage": "Upload QR Image",
+
+  // Public /verify page
+  "verifyPage.portalBtn": "Open Full Sakshi Portal",
+  "verifyPage.officialReceipt": "Official Verification Receipt",
+  "verifyPage.statusAuthentic": "VERIFIED AUTHENTIC DOCUMENT",
+  "verifyPage.statusSuperseded": "HISTORICAL VERSION — SUPERSEDED",
+  "verifyPage.statusRevoked": "OFFICIALLY REVOKED DOCUMENT",
+  "verifyPage.statusTampered": "VERIFICATION FAILED — DO NOT TRUST",
+  "verifyPage.statusCheckpointOk": "SIGNED CHECKPOINT VERIFIED OFFLINE",
+  "verifyPage.statusPending": "Verifying Official Document…",
+  "verifyPage.checkedAt": "Checked at",
+  "verifyPage.docDetailsTitle": "Official Document Details",
+  "verifyPage.cryptoReceipt": "Compact Cryptographic Receipt",
+  "verifyPage.offlineCheckTitle": "Local Browser Checkpoint Verification",
+  "verifyPage.offlineCheckOk": "Ed25519 checkpoint signature verified directly in your browser (works offline).",
+  "verifyPage.offlineCheckPendingKey": "Embedded checkpoint decoded cleanly. Public key needed for offline Ed25519 verification.",
+  "verifyPage.offlineCheckFail": "Embedded checkpoint signature failed verification.",
+  "verifyPage.searchTitle": "Verify Official Document",
+  "verifyPage.searchSubtitle": "Enter a government record ID or scan the QR code printed on any official extract certificate.",
+  "verifyPage.searchPlaceholder": "e.g., 7-12/PUNE/2026/0042",
+  "verifyPage.searchBtn": "Verify Now",
+  "verifyPage.scanQrBtn": "Scan QR with Camera",
+  "verifyPage.footerNote": "Civic Transparency Registry · Synthetic Public Records",
+  "verifyPage.errorNotFound": "Record could not be verified. Check the record ID or ensure the verification service is online.",
+  "verifyPage.quickSample": "Quick lookup:",
+  "verifyPage.copyLink": "Copy Verify Link",
+
+  // Office Portal issued certificate CTA
+  "console.issuedCardTitle": "Record Issued & Logged",
+  "console.openCertQr": "Open Official Certificate & QR",
+  "console.openVerifyLink": "Open /verify Page",
 };
 
 const HI_STRINGS: Record<string, string> = {
@@ -1175,6 +1226,57 @@ const HI_STRINGS: Record<string, string> = {
   "auth.requiresAdmin": "LOG कुंजी के लिए मुख्य एडमिन आवश्यक",
   "auth.roleAdmin": "मुख्य एडमिन",
   "auth.roleOfficer": "विभाग अधिकारी",
+
+  // Issuing Officer & Office Seal
+  "issuer.sectionLabel": "सत्यापित जारीकर्ता प्राधिकरण",
+  "issuer.sealBadge": "डिजिटल हस्ताक्षरित",
+  "issuer.signedBy": "डिजिटल हस्ताक्षरकर्ता",
+  "issuer.department": "जारीकर्ता विभाग",
+  "issuer.officeAddress": "जारीकर्ता कार्यालय और पता",
+  "issuer.sealLine1": "डिजिटल हस्ताक्षरित",
+  "issuer.sealLine2": "और लॉग में दर्ज",
+
+  // Camera QR Scanner
+  "scanner.btnScan": "QR स्कैन करें",
+  "scanner.title": "आधिकारिक QR कोड स्कैन करें",
+  "scanner.subtitle": "किसी भी प्रिंट या स्क्रीन पर दिख रहे प्रमाणपत्र QR पर कैमरा रखें",
+  "scanner.starting": "कैमरा शुरू हो रहा है…",
+  "scanner.permissionDenied": "कैमरा अनुमति अस्वीकृत हुई। नीचे QR की फ़ोटो या स्क्रीनशॉट अपलोड करें।",
+  "scanner.cameraUnavailable": "इस डिवाइस में कैमरा उपलब्ध नहीं है। नीचे QR इमेज अपलोड करें।",
+  "scanner.noQrInImage": "इस छवि में कोई मान्य QR कोड नहीं मिला। कृपया स्पष्ट छवि चुनें।",
+  "scanner.fallbackHint": "फ़ाइल चुनें:",
+  "scanner.uploadImage": "QR इमेज अपलोड",
+
+  // Public /verify page
+  "verifyPage.portalBtn": "पूरा साक्षी पोर्टल खोलें",
+  "verifyPage.officialReceipt": "आधिकारिक सत्यापन रसीद",
+  "verifyPage.statusAuthentic": "सत्यापित प्रामाणिक दस्तावेज़",
+  "verifyPage.statusSuperseded": "पुराना संस्करण — नया उपलब्ध है",
+  "verifyPage.statusRevoked": "आधिकारिक रूप से निरस्त दस्तावेज़",
+  "verifyPage.statusTampered": "सत्यापन विफल — भरोसा न करें",
+  "verifyPage.statusCheckpointOk": "हस्ताक्षरित चेकपॉइंट ऑफ़लाइन सत्यापित",
+  "verifyPage.statusPending": "आधिकारिक दस्तावेज़ सत्यापित हो रहा है…",
+  "verifyPage.checkedAt": "जाँच समय",
+  "verifyPage.docDetailsTitle": "आधिकारिक दस्तावेज़ विवरण",
+  "verifyPage.cryptoReceipt": "संक्षिप्त क्रिप्टोग्राफ़िक रसीद",
+  "verifyPage.offlineCheckTitle": "ब्राउज़र में स्थानीय चेकपॉइंट सत्यापन",
+  "verifyPage.offlineCheckOk": "Ed25519 चेकपॉइंट हस्ताक्षर सीधे आपके ब्राउज़र में सत्यापित हुआ (ऑफ़लाइन भी काम करता है)।",
+  "verifyPage.offlineCheckPendingKey": "एम्बेडेड चेकपॉइंट डिकोड हो गया। ऑफ़लाइन Ed25519 जांच के लिए सार्वजनिक कुंजी आवश्यक है।",
+  "verifyPage.offlineCheckFail": "एम्बेडेड चेकपॉइंट हस्ताक्षर सत्यापन विफल रहा।",
+  "verifyPage.searchTitle": "आधिकारिक दस्तावेज़ सत्यापित करें",
+  "verifyPage.searchSubtitle": "किसी भी सरकारी रिकॉर्ड की ID दर्ज करें या प्रमाणपत्र पर छपा QR कोड स्कैन करें।",
+  "verifyPage.searchPlaceholder": "जैसे: 7-12/PUNE/2026/0042",
+  "verifyPage.searchBtn": "अभी जाँचें",
+  "verifyPage.scanQrBtn": "कैमरे से QR स्कैन करें",
+  "verifyPage.footerNote": "नागरिक पारदर्शिता रजिस्ट्री · सिंथेटिक सार्वजनिक अभिलेख",
+  "verifyPage.errorNotFound": "रिकॉर्ड सत्यापित नहीं हो सका। कृपया रिकॉर्ड आईडी जाँचें।",
+  "verifyPage.quickSample": "त्वरित जाँच:",
+  "verifyPage.copyLink": "लिंक कॉपी करें",
+
+  // Office Portal issued certificate CTA
+  "console.issuedCardTitle": "रिकॉर्ड जारी और लॉग में दर्ज",
+  "console.openCertQr": "आधिकारिक प्रमाणपत्र और QR खोलें",
+  "console.openVerifyLink": "/verify पेज खोलें",
 };
 
 const MR_STRINGS: Record<string, string> = {
@@ -1753,6 +1855,57 @@ const MR_STRINGS: Record<string, string> = {
   "auth.requiresAdmin": "LOG कीसाठी मुख्य अ‍ॅडमिन आवश्यक",
   "auth.roleAdmin": "मुख्य अ‍ॅडमिन",
   "auth.roleOfficer": "विभाग अधिकारी",
+
+  // Issuing Officer & Office Seal
+  "issuer.sectionLabel": "पडताळलेले जारीकर्ता प्राधिकरण",
+  "issuer.sealBadge": "डिजिटल स्वाक्षरीकृत",
+  "issuer.signedBy": "डिजिटल स्वाक्षरीकर्ता",
+  "issuer.department": "जारीकर्ता विभाग",
+  "issuer.officeAddress": "जारीकर्ता कार्यालय आणि पत्ता",
+  "issuer.sealLine1": "डिजिटल स्वाक्षरीकृत",
+  "issuer.sealLine2": "आणि लॉगमध्ये नोंद",
+
+  // Camera QR Scanner
+  "scanner.btnScan": "QR स्कॅन करा",
+  "scanner.title": "अधिकृत QR कोड स्कॅन करा",
+  "scanner.subtitle": "कोणत्याही प्रिंट किंवा स्क्रीनवरील प्रमाणपत्राच्या QR वर कॅमेरा धरा",
+  "scanner.starting": "कॅमेरा सुरू होत आहे…",
+  "scanner.permissionDenied": "कॅमेरा परवानगी नाकारली गेली. खाली QR चा फोटो किंवा स्क्रीनशॉट अपलोड करा.",
+  "scanner.cameraUnavailable": "या डिव्हाइसवर कॅमेरा उपलब्ध नाही. खाली QR इमेज अपलोड करा.",
+  "scanner.noQrInImage": "त्या प्रतिमेत वैध QR कोड आढळला नाही. कृपया स्पष्ट प्रतिमा निवडा.",
+  "scanner.fallbackHint": "फाइल निवडा:",
+  "scanner.uploadImage": "QR इमेज अपलोड",
+
+  // Public /verify page
+  "verifyPage.portalBtn": "संपूर्ण साक्षी पोर्टल उघडा",
+  "verifyPage.officialReceipt": "अधिकृत पडताळणी पावती",
+  "verifyPage.statusAuthentic": "पडताळलेले अस्सल दस्तऐवज",
+  "verifyPage.statusSuperseded": "जुनी आवृत्ती — नवीन आवृत्ती उपलब्ध",
+  "verifyPage.statusRevoked": "अधिकृतपणे रद्द केलेले दस्तऐवज",
+  "verifyPage.statusTampered": "पडताळणी अयशस्वी — विश्वास ठेवू नका",
+  "verifyPage.statusCheckpointOk": "स्वाक्षरीकृत चेकपॉइंट ऑफलाइन प्रमाणित",
+  "verifyPage.statusPending": "अधिकृत दस्तऐवज पडताळले जात आहे…",
+  "verifyPage.checkedAt": "तपासणी वेळ",
+  "verifyPage.docDetailsTitle": "अधिकृत दस्तऐवज तपशील",
+  "verifyPage.cryptoReceipt": "संक्षिप्त क्रिप्टोग्राफिक पावती",
+  "verifyPage.offlineCheckTitle": "ब्राउझरमधील स्थानिक चेकपॉइंट पडताळणी",
+  "verifyPage.offlineCheckOk": "Ed25519 चेकपॉइंट स्वाक्षरी थेट तुमच्या ब्राउझरमध्ये पडताळली गेली (ऑफलाइनही चालते).",
+  "verifyPage.offlineCheckPendingKey": "एम्बेडेड चेकपॉइंट डीकोड झाला. ऑफलाइन Ed25519 तपासणीसाठी पब्लिक की आवश्यक आहे.",
+  "verifyPage.offlineCheckFail": "एम्बेडेड चेकपॉइंट स्वाक्षरी पडताळणी अयशस्वी झाली.",
+  "verifyPage.searchTitle": "अधिकृत दस्तऐवज पडताळा",
+  "verifyPage.searchSubtitle": "सरकारी नोंदीचा आयडी टाका किंवा कोणत्याही अधिकृत प्रमाणपत्रावरील QR कोड स्कॅन करा.",
+  "verifyPage.searchPlaceholder": "उदा. 7-12/PUNE/2026/0042",
+  "verifyPage.searchBtn": "आता पडताळा",
+  "verifyPage.scanQrBtn": "कॅमेऱ्याने QR स्कॅन करा",
+  "verifyPage.footerNote": "नागरिक पारदर्शकता रजिस्ट्री · सिंथेटिक सार्वजनिक नोंदी",
+  "verifyPage.errorNotFound": "नोंद पडताळता आली नाही. कृपया नोंद आयडी तपासा.",
+  "verifyPage.quickSample": "त्वरित तपासणी:",
+  "verifyPage.copyLink": "लिंक कॉपी करा",
+
+  // Office Portal issued certificate CTA
+  "console.issuedCardTitle": "नोंद जारी आणि लॉगमध्ये समाविष्ट",
+  "console.openCertQr": "अधिकृत प्रमाणपत्र आणि QR उघडा",
+  "console.openVerifyLink": "/verify पृष्ठ उघडा",
 };
 
 const DICTIONARIES: Record<Locale, Record<string, string>> = {

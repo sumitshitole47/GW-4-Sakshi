@@ -20,9 +20,11 @@ from pydantic import BaseModel, Field
 from api.auth import (
     assert_dept_access,
     authenticate_officer,
+    build_issuer_authority,
     get_current_officer,
     list_demo_officers,
     require_admin,
+    resolve_default_issuer_authority,
 )
 from storage import SakshiEngine
 from tests.bench import run_benchmark
@@ -63,6 +65,20 @@ app.add_middleware(
 )
 
 engine = SakshiEngine()
+
+
+def _ensure_issuer_authority(item: Dict[str, Any]) -> Dict[str, Any]:
+    """Guarantee every API response carries complete public issuing authority metadata."""
+    existing = item.get("issuer_authority")
+    dept = str(item.get("dept", ""))
+    entry = item.get("entry") if isinstance(item.get("entry"), dict) else {}
+    kid = str(item.get("issuer_kid") or entry.get("kid") or "")
+    if isinstance(existing, dict) and existing.get("office_address") and existing.get("officer_name"):
+        if kid and not existing.get("key_id"):
+            item["issuer_authority"] = {**existing, "key_id": kid}
+        return item
+    item["issuer_authority"] = resolve_default_issuer_authority(dept, key_id=kid or None)
+    return item
 
 
 # ---------------------------------------------------------------------------
@@ -256,7 +272,7 @@ def post_revoke_key(
 # ---------------------------------------------------------------------------
 @app.get("/api/records")
 def list_records(dept: Optional[str] = Query(default=None)) -> Dict[str, Any]:
-    records = engine.list_records(dept=dept)
+    records = [_ensure_issuer_authority(r) for r in engine.list_records(dept=dept)]
     return {"records": records, "count": len(records)}
 
 
@@ -266,7 +282,9 @@ def get_record_proof_query(
     dept: Optional[str] = Query(default=None),
     version: Optional[int] = Query(default=None),
 ) -> Dict[str, Any]:
-    return engine.get_record_proof(record_id=record_id, dept=dept, version=version)
+    return _ensure_issuer_authority(
+        engine.get_record_proof(record_id=record_id, dept=dept, version=version)
+    )
 
 
 @app.post("/api/records/issue", status_code=201)
@@ -276,11 +294,14 @@ def post_issue_record(
 ) -> Dict[str, Any]:
     assert_dept_access(officer, body.dept)
     str_fields = {str(k): str(v) for k, v in body.fields.items()}
-    return engine.issue_record(
-        dept=body.dept,
-        record_id=body.record_id,
-        fields=str_fields,
-        issued_at=body.issued_at,
+    return _ensure_issuer_authority(
+        engine.issue_record(
+            dept=body.dept,
+            record_id=body.record_id,
+            fields=str_fields,
+            issued_at=body.issued_at,
+            issuer_authority=build_issuer_authority(officer),
+        )
     )
 
 
@@ -305,11 +326,14 @@ def post_correct_record_query(
     _, resolved_dept = engine.resolve_record_location(record_id, body.dept or dept)
     assert_dept_access(officer, resolved_dept)
     str_fields = {str(k): str(v) for k, v in body.fields.items()}
-    return engine.correct_record(
-        record_id=record_id,
-        fields=str_fields,
-        dept=resolved_dept,
-        issued_at=body.issued_at,
+    return _ensure_issuer_authority(
+        engine.correct_record(
+            record_id=record_id,
+            fields=str_fields,
+            dept=resolved_dept,
+            issued_at=body.issued_at,
+            issuer_authority=build_issuer_authority(officer),
+        )
     )
 
 
@@ -323,11 +347,14 @@ def post_revoke_record_query(
     req = body or RevokeRecordRequest()
     _, resolved_dept = engine.resolve_record_location(record_id, req.dept or dept)
     assert_dept_access(officer, resolved_dept)
-    return engine.revoke_record(
-        record_id=record_id,
-        reason=req.reason,
-        dept=resolved_dept,
-        issued_at=req.issued_at,
+    return _ensure_issuer_authority(
+        engine.revoke_record(
+            record_id=record_id,
+            reason=req.reason,
+            dept=resolved_dept,
+            issued_at=req.issued_at,
+            issuer_authority=build_issuer_authority(officer),
+        )
     )
 
 
@@ -372,7 +399,9 @@ def get_record_proof(
     dept: Optional[str] = Query(default=None),
     version: Optional[int] = Query(default=None),
 ) -> Dict[str, Any]:
-    return engine.get_record_proof(record_id=record_id, dept=dept, version=version)
+    return _ensure_issuer_authority(
+        engine.get_record_proof(record_id=record_id, dept=dept, version=version)
+    )
 
 
 @app.post("/api/records/{record_id:path}/correct")
@@ -385,11 +414,14 @@ def post_correct_record(
     _, resolved_dept = engine.resolve_record_location(record_id, body.dept or dept)
     assert_dept_access(officer, resolved_dept)
     str_fields = {str(k): str(v) for k, v in body.fields.items()}
-    return engine.correct_record(
-        record_id=record_id,
-        fields=str_fields,
-        dept=resolved_dept,
-        issued_at=body.issued_at,
+    return _ensure_issuer_authority(
+        engine.correct_record(
+            record_id=record_id,
+            fields=str_fields,
+            dept=resolved_dept,
+            issued_at=body.issued_at,
+            issuer_authority=build_issuer_authority(officer),
+        )
     )
 
 
@@ -403,11 +435,14 @@ def post_revoke_record(
     req = body or RevokeRecordRequest()
     _, resolved_dept = engine.resolve_record_location(record_id, req.dept or dept)
     assert_dept_access(officer, resolved_dept)
-    return engine.revoke_record(
-        record_id=record_id,
-        reason=req.reason,
-        dept=resolved_dept,
-        issued_at=req.issued_at,
+    return _ensure_issuer_authority(
+        engine.revoke_record(
+            record_id=record_id,
+            reason=req.reason,
+            dept=resolved_dept,
+            issued_at=req.issued_at,
+            issuer_authority=build_issuer_authority(officer),
+        )
     )
 
 
@@ -446,14 +481,31 @@ def post_shred_record(
 # ---------------------------------------------------------------------------
 # Online Verification, Monitor, QR-Gossip & Federation
 # ---------------------------------------------------------------------------
+@app.get("/api/verify/online")
+def get_verify_online(
+    record_id: str = Query(..., min_length=1),
+    dept: Optional[str] = Query(default=None),
+    version: Optional[int] = Query(default=None),
+) -> Dict[str, Any]:
+    return _ensure_issuer_authority(
+        engine.verify_online(
+            record_id=record_id,
+            dept=dept,
+            version=version,
+        )
+    )
+
+
 @app.post("/api/verify/online")
 def post_verify_online(body: OnlineVerifyRequest) -> Dict[str, Any]:
-    return engine.verify_online(
-        record_id=body.record_id,
-        dept=body.dept,
-        version=body.version,
-        entry_json=body.entry_json,
-        leaf_index=body.leaf_index,
+    return _ensure_issuer_authority(
+        engine.verify_online(
+            record_id=body.record_id,
+            dept=body.dept,
+            version=body.version,
+            entry_json=body.entry_json,
+            leaf_index=body.leaf_index,
+        )
     )
 
 

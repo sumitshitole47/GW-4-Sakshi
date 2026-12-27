@@ -42,6 +42,7 @@ import {
   type OfflineCheckpoint,
 } from "@/lib/crypto-offline";
 import { useI18n, type Locale } from "@/lib/i18n";
+import { buildVerifyQrUrl } from "@/lib/qr-link";
 import { MagneticButton } from "./motion/MagneticButton";
 
 type PhoneCheckpoint = OfflineCheckpoint & {
@@ -372,9 +373,10 @@ function PhoneFrame({
           {checkpoint ? (
             <div className="relative rounded-2xl border border-[#0B2E22]/10 bg-white p-3 shadow-xs">
               <QRCodeSVG
-                value={checkpoint.qr_payload}
-                size={146}
-                level="M"
+                value={buildVerifyQrUrl({ checkpointPayload: checkpoint.qr_payload })}
+                size={156}
+                level="L"
+                includeMargin={true}
                 fgColor="#0B2E22"
                 bgColor="#FFFFFF"
               />

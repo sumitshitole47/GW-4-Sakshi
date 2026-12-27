@@ -1,4 +1,5 @@
 import * as ed from "@noble/ed25519";
+import { extractCheckpointPayload } from "./qr-link";
 
 export interface OfflineCheckpoint {
   origin: string;
@@ -218,7 +219,8 @@ export async function verifyInclusionOffline(
 //         32B root | 64B sig | ASCII origin | ASCII key_id
 // ---------------------------------------------------------------------------
 export function parseCompactCheckpointQR(base64UrlPayload: string): OfflineCheckpoint {
-  const data = base64UrlToBytes(base64UrlPayload);
+  const extracted = extractCheckpointPayload(base64UrlPayload);
+  const data = base64UrlToBytes(extracted);
   if (data.length < 116) {
     throw new Error("Compact checkpoint payload too short (expected >= 116 bytes)");
   }

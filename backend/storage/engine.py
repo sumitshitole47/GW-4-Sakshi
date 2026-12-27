@@ -436,6 +436,8 @@ class SakshiEngine:
                 latest = versions_sorted[-1]
                 entry_obj = json.loads(latest["entry_json"])
                 _, is_shredded = self._vault_plaintext(d, rid, latest["version"])
+                meta_raw = self.db.get_issuer_meta(origin, d, rid, latest["version"])
+                issuer_authority = json.loads(meta_raw) if meta_raw else None
                 records_out.append({
                     "origin": origin,
                     "dept": d,
@@ -448,6 +450,7 @@ class SakshiEngine:
                     "issuer_kid": entry_obj.get("kid", ""),
                     "issued_at": latest["issued_at"],
                     "is_shredded": is_shredded,
+                    "issuer_authority": issuer_authority,
                     "history": [
                         {
                             "version": v["version"],
@@ -468,6 +471,7 @@ class SakshiEngine:
         record_id: str,
         fields: Dict[str, str],
         issued_at: Optional[int] = None,
+        issuer_authority: Optional[Dict[str, Any]] = None,
     ) -> Dict[str, Any]:
         with self._lock:
             origin = _dept_to_origin(dept)
@@ -482,6 +486,7 @@ class SakshiEngine:
                 prev_leaf_hex="",
                 fields=fields,
                 issued_at=issued_at,
+                issuer_authority=issuer_authority,
             )
 
     def correct_record(
@@ -490,6 +495,7 @@ class SakshiEngine:
         fields: Dict[str, str],
         dept: Optional[str] = None,
         issued_at: Optional[int] = None,
+        issuer_authority: Optional[Dict[str, Any]] = None,
     ) -> Dict[str, Any]:
         with self._lock:
             origin, resolved_dept = self.resolve_record_location(record_id, dept)
@@ -506,6 +512,7 @@ class SakshiEngine:
                 prev_leaf_hex=latest["leaf_hash_hex"],
                 fields=fields,
                 issued_at=issued_at,
+                issuer_authority=issuer_authority,
             )
 
     def revoke_record(
@@ -514,6 +521,7 @@ class SakshiEngine:
         reason: str = "Revoked by issuing authority",
         dept: Optional[str] = None,
         issued_at: Optional[int] = None,
+        issuer_authority: Optional[Dict[str, Any]] = None,
     ) -> Dict[str, Any]:
         with self._lock:
             origin, resolved_dept = self.resolve_record_location(record_id, dept)
@@ -530,6 +538,7 @@ class SakshiEngine:
                 prev_leaf_hex=latest["leaf_hash_hex"],
                 fields={"revocation_reason": reason, "revoked_record_id": record_id},
                 issued_at=issued_at,
+                issuer_authority=issuer_authority,
             )
 
     def _append_record_version(
@@ -542,6 +551,7 @@ class SakshiEngine:
         prev_leaf_hex: str,
         fields: Dict[str, str],
         issued_at: Optional[int] = None,
+        issuer_authority: Optional[Dict[str, Any]] = None,
     ) -> Dict[str, Any]:
         str_fields = {str(k): str(v) for k, v in fields.items()}
         if not str_fields:
@@ -581,6 +591,18 @@ class SakshiEngine:
             is_shredded=0,
         )
 
+        # Persist non-PII issuing officer & office accountability metadata (survives DPDP shredding)
+        stored_authority: Optional[Dict[str, Any]] = None
+        if issuer_authority is not None:
+            stored_authority = {**issuer_authority, "key_id": issuer_kid}
+            self.db.upsert_issuer_meta(
+                origin=origin,
+                dept=dept,
+                record_id=record_id,
+                version=version,
+                authority_json=json.dumps(stored_authority, ensure_ascii=False),
+            )
+
         # Store Zero-PII entry in public_log_entries
         self.db.insert_log_entry(
             origin=origin,
@@ -616,6 +638,7 @@ class SakshiEngine:
             "record_commit": record_commit,
             "issuer_kid": issuer_kid,
             "issued_at": ts,
+            "issuer_authority": stored_authority,
             "entry": json.loads(entry_json),
             "checkpoint": cp.to_dict(),
             "smt_root_hex": self.smts[origin].root().hex(),
@@ -661,6 +684,8 @@ class SakshiEngine:
             log_rec = self.key_registry.get_key_record(f"LOG:{origin}", cp.key_id)
 
             vault_data, is_shredded = self._vault_plaintext(resolved_dept, record_id, target["version"])
+            meta_raw = self.db.get_issuer_meta(origin, resolved_dept, record_id, target["version"])
+            issuer_authority = json.loads(meta_raw) if meta_raw else None
 
             return {
                 "origin": origin,
@@ -692,6 +717,7 @@ class SakshiEngine:
                 "is_shredded": is_shredded,
                 "fields": vault_data["fields"] if vault_data else None,
                 "available_fields": sorted(vault_data["fields"].keys()) if vault_data else [],
+                "issuer_authority": issuer_authority,
                 "history": [
                     {
                         "version": v["version"],
@@ -827,12 +853,16 @@ class SakshiEngine:
             is_not_revoked = e["status"] != "REVOKED"
 
             all_ok = cp_ok and inclusion_ok and issuer_ok and is_latest and is_not_revoked
+            meta_raw = self.db.get_issuer_meta(origin, resolved_dept, record_id, target["version"])
+            issuer_authority = json.loads(meta_raw) if meta_raw else None
             return {
                 "valid": all_ok,
                 "origin": origin,
                 "dept": resolved_dept,
                 "record_id": record_id,
                 "version": e["v"],
+                "issuer_kid": e["kid"],
+                "issuer_authority": issuer_authority,
                 "checks": {
                     "checkpoint_signature": cp_ok,
                     "merkle_inclusion": inclusion_ok,

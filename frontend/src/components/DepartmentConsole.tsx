@@ -8,6 +8,7 @@ import {
   Check,
   CheckCircle2,
   Copy,
+  ExternalLink,
   EyeOff,
   FileEdit,
   FilePlus2,
@@ -17,6 +18,7 @@ import {
   Lock,
   LogOut,
   Plus,
+  Printer,
   RefreshCw,
   RotateCw,
   Search,
@@ -31,6 +33,7 @@ import {
 import {
   type KeyRecordPublic,
   type OfficerProfile,
+  type RecordProofResponse,
   type RecordSummary,
   OFFICER_SESSION_CLEARED_EVENT,
   correctRecord,
@@ -48,7 +51,9 @@ import {
   shredRecord,
 } from "@/lib/api";
 import { useI18n } from "@/lib/i18n";
+import { buildVerifyQrUrl } from "@/lib/qr-link";
 import { OfficerLoginGate } from "./OfficerLoginGate";
+import { PrintableCertificate } from "./PrintableCertificate";
 import { MagneticButton } from "./motion/MagneticButton";
 import { SpotlightBentoCard } from "./motion/SpotlightBentoCard";
 
@@ -243,6 +248,19 @@ export function DepartmentConsole({
 
   const [toast, setToast] = useState<ToastMessage | null>(null);
   const [copiedKeyId, setCopiedKeyId] = useState<string | null>(null);
+
+  // Newly issued / corrected certificate banner & modal
+  const [issuedCertBanner, setIssuedCertBanner] = useState<{
+    recordId: string;
+    dept: string;
+    version: number;
+    checkpointQr: string;
+    officerName?: string;
+    officeName?: string;
+  } | null>(null);
+  const [certModalOpen, setCertModalOpen] = useState(false);
+  const [certModalProof, setCertModalProof] = useState<RecordProofResponse | null>(null);
+  const [certLoading, setCertLoading] = useState(false);
 
   // Issue New Record form state
   const [issueDept, setIssueDept] = useState<Department>("REV-LAND");
@@ -548,6 +566,14 @@ export function DepartmentConsole({
         detail: t("console.toastIssuedDetail", { kid: res.issuer_kid, index: res.leaf_index }),
         jumpToRecord: { recordId: res.record_id, dept: res.dept },
       });
+      setIssuedCertBanner({
+        recordId: res.record_id,
+        dept: res.dept,
+        version: res.version,
+        checkpointQr: res.checkpoint.qr_payload,
+        officerName: res.issuer_authority?.officer_name ?? officer?.name,
+        officeName: res.issuer_authority?.office_name ?? officer?.office_name,
+      });
       setIssueRecordId("");
       setIssueRows([makeRow("", "")]);
       await fetchAll(false);
@@ -610,6 +636,14 @@ export function DepartmentConsole({
         detail: t("console.toastCorrectedDetail", { index: res.leaf_index }),
         jumpToRecord: { recordId: res.record_id, dept: res.dept },
       });
+      setIssuedCertBanner({
+        recordId: res.record_id,
+        dept: res.dept,
+        version: res.version,
+        checkpointQr: res.checkpoint.qr_payload,
+        officerName: res.issuer_authority?.officer_name ?? officer?.name,
+        officeName: res.issuer_authority?.office_name ?? officer?.office_name,
+      });
       setCorrectTarget(null);
       await fetchAll(false);
       onDataChanged?.();
@@ -617,6 +651,23 @@ export function DepartmentConsole({
       setCorrectError(getFriendlyErrorMessage(err));
     } finally {
       setCorrectSubmitting(false);
+    }
+  };
+
+  const handleOpenIssuedCertificate = async (recordId: string, dept: string, version: number) => {
+    setCertLoading(true);
+    try {
+      const p = await getRecordProof(recordId, { dept, version });
+      setCertModalProof(p);
+      setCertModalOpen(true);
+    } catch (err) {
+      showToast({
+        kind: "error",
+        title: "Could not load official certificate",
+        detail: getFriendlyErrorMessage(err),
+      });
+    } finally {
+      setCertLoading(false);
     }
   };
 
@@ -1015,6 +1066,78 @@ export function DepartmentConsole({
 
       {/* Scrollable Body */}
       <div className="flex-1 overflow-y-auto p-5">
+        <AnimatePresence>
+          {issuedCertBanner && (
+            <motion.div
+              key={`cert-banner-${issuedCertBanner.recordId}-v${issuedCertBanner.version}`}
+              initial={{ opacity: 0, y: -8 }}
+              animate={{ opacity: 1, y: 0 }}
+              exit={{ opacity: 0, y: -6 }}
+              className="mb-4 flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-emerald-400/50 bg-[#0B2E22] px-5 py-3.5 text-white shadow-md"
+            >
+              <div className="flex items-start gap-3">
+                <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-[#E1FF04] text-[#0B2E22]">
+                  <ShieldCheck className="h-5 w-5" />
+                </div>
+                <div>
+                  <div className="text-xs font-extrabold text-[#E1FF04]">
+                    {t("console.issuedCardTitle")} — {issuedCertBanner.recordId} (v{issuedCertBanner.version})
+                  </div>
+                  {(issuedCertBanner.officerName || issuedCertBanner.officeName) && (
+                    <p className="mt-0.5 text-[11px] text-white/80">
+                      {issuedCertBanner.officerName}
+                      {issuedCertBanner.officeName ? ` · ${issuedCertBanner.officeName}` : ""}
+                    </p>
+                  )}
+                </div>
+              </div>
+
+              <div className="flex flex-wrap items-center gap-2">
+                <button
+                  type="button"
+                  disabled={certLoading}
+                  onClick={() =>
+                    void handleOpenIssuedCertificate(
+                      issuedCertBanner.recordId,
+                      issuedCertBanner.dept,
+                      issuedCertBanner.version
+                    )
+                  }
+                  className="inline-flex cursor-pointer items-center gap-1.5 rounded-full bg-[#E1FF04] px-3.5 py-2 text-xs font-extrabold text-[#0B2E22] transition hover:bg-white disabled:opacity-60"
+                >
+                  {certLoading ? (
+                    <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                  ) : (
+                    <Printer className="h-3.5 w-3.5" />
+                  )}
+                  {t("console.openCertQr")}
+                </button>
+                <a
+                  href={buildVerifyQrUrl({
+                    recordId: issuedCertBanner.recordId,
+                    version: issuedCertBanner.version,
+                    checkpointPayload: issuedCertBanner.checkpointQr,
+                  })}
+                  target="_blank"
+                  rel="noreferrer"
+                  className="inline-flex items-center gap-1.5 rounded-full border border-white/25 bg-white/10 px-3.5 py-2 text-xs font-bold text-white transition hover:bg-white/20"
+                >
+                  <ExternalLink className="h-3.5 w-3.5" />
+                  {t("console.openVerifyLink")}
+                </a>
+                <button
+                  type="button"
+                  onClick={() => setIssuedCertBanner(null)}
+                  className="cursor-pointer rounded-full p-1 text-white/60 hover:text-white"
+                  aria-label={t("console.dismiss")}
+                >
+                  <X className="h-4 w-4" />
+                </button>
+              </div>
+            </motion.div>
+          )}
+        </AnimatePresence>
+
         <AnimatePresence>
           {toast && (
             <motion.div
@@ -2006,6 +2129,12 @@ export function DepartmentConsole({
           </motion.div>
         )}
       </AnimatePresence>
+      <PrintableCertificate
+        open={certModalOpen}
+        onClose={() => setCertModalOpen(false)}
+        proof={certModalProof}
+        verdictTone="emerald"
+      />
     </div>
   );
 }

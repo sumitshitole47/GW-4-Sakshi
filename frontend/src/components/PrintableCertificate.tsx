@@ -4,6 +4,7 @@ import React, { useEffect } from "react";
 import { AnimatePresence, motion } from "framer-motion";
 import { QRCodeSVG } from "qrcode.react";
 import {
+  ExternalLink,
   EyeOff,
   Printer,
   ShieldAlert,
@@ -13,6 +14,8 @@ import {
 } from "lucide-react";
 import type { RecordProofResponse } from "@/lib/api";
 import { useDeptLabel, useI18n } from "@/lib/i18n";
+import { buildVerifyQrUrl } from "@/lib/qr-link";
+import { IssuerAuthorityCard } from "@/components/IssuerAuthorityCard";
 import { MagneticButton } from "@/components/motion/MagneticButton";
 
 export interface PrintableCertificateProps {
@@ -73,6 +76,14 @@ export function PrintableCertificate({
   const handlePrint = () => {
     window.print();
   };
+
+  const verifyUrl = proof
+    ? buildVerifyQrUrl({
+        recordId: proof.record_id,
+        version: proof.version,
+        checkpointPayload: proof.checkpoint.qr_payload,
+      })
+    : "";
 
   return (
     <AnimatePresence>
@@ -144,9 +155,9 @@ export function PrintableCertificate({
                   <div className="w-16 bg-[#14C8FF]" />
                 </div>
 
-                {/* Synthetic Watermark Banner */}
-                <div className="border-b border-[#0B2E22]/12 bg-[#FAF9F6] px-6 py-2 text-center font-mono text-[10px] font-extrabold tracking-[0.14em] text-[#0B2E22]/75 uppercase">
-                  {t("cert.syntheticBanner")}
+                {/* Subtle Civic Registry Header Strip */}
+                <div className="border-b border-[#0B2E22]/12 bg-[#FAF9F6] px-6 py-1.5 text-center font-mono text-[10px] font-bold tracking-[0.1em] text-[#0B2E22]/70 uppercase">
+                  {t("verifyPage.footerNote")}
                 </div>
 
                 <div className="space-y-5 p-6 sm:p-7">
@@ -267,21 +278,43 @@ export function PrintableCertificate({
                     )}
                   </div>
 
-                  {/* Cryptographic Anchor & Scannable QR Block */}
-                  <div className="flex flex-col items-center gap-4 rounded-2xl border border-[#0B2E22]/12 bg-[#0B2E22] p-5 text-white sm:flex-row sm:items-stretch">
-                    <div className="flex shrink-0 flex-col items-center justify-center rounded-xl bg-white p-2.5">
+                  {/* Formal Government Signature & Office Seal Block */}
+                  {proof.issuer_authority && (
+                    <IssuerAuthorityCard
+                      variant="print"
+                      authority={proof.issuer_authority}
+                      issuedAt={proof.entry.at}
+                      keyIdOverride={proof.entry.kid}
+                    />
+                  )}
+
+                  {/* Cryptographic Anchor & Phone-Scannable URL QR Block */}
+                  <div className="flex flex-col items-center gap-4 rounded-2xl border border-[#0B2E22]/12 bg-[#0B2E22] p-4 text-white sm:flex-row sm:items-stretch">
+                    <div className="flex shrink-0 flex-col items-center justify-center rounded-xl bg-white p-2">
                       <QRCodeSVG
-                        value={proof.checkpoint.qr_payload}
-                        size={112}
-                        level="M"
+                        value={verifyUrl}
+                        size={118}
+                        level="L"
+                        includeMargin={true}
                         fgColor="#0B2E22"
                         bgColor="#FFFFFF"
                       />
                     </div>
 
-                    <div className="flex min-w-0 flex-1 flex-col justify-between gap-2.5">
-                      <div className="text-[11px] font-bold text-[#E1FF04]">
-                        {t("cert.qrCaption")}
+                    <div className="flex min-w-0 flex-1 flex-col justify-between gap-2">
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <div className="text-[11px] font-bold text-[#E1FF04]">
+                          {t("cert.qrCaption")}
+                        </div>
+                        <a
+                          href={verifyUrl}
+                          target="_blank"
+                          rel="noreferrer"
+                          className="sakshi-no-print inline-flex items-center gap-1 rounded-full bg-white/10 px-2.5 py-0.5 font-mono text-[10px] font-bold text-[#14C8FF] hover:bg-white/20"
+                        >
+                          <ExternalLink className="h-2.5 w-2.5" />
+                          /verify
+                        </a>
                       </div>
 
                       <div className="grid grid-cols-2 gap-x-4 gap-y-2 text-[10px]">

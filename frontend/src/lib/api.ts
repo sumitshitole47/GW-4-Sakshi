@@ -7,10 +7,26 @@ export const OFFICER_SESSION_CLEARED_EVENT = "sakshi-officer-session-cleared";
 
 export type OfficerRole = "DEPT_OFFICER" | "CHIEF_ADMIN";
 
+export interface IssuerAuthority {
+  officer_id: string;
+  officer_name: string;
+  designation: string;
+  department_full_name: string;
+  office_name: string;
+  office_address: string;
+  location: string;
+  key_id: string;
+}
+
 export interface OfficerProfile {
   officer_id: string;
   name: string;
   title: string;
+  designation?: string;
+  department_full_name?: string;
+  office_name?: string;
+  office_address?: string;
+  location?: string;
   role: OfficerRole;
   allowed_depts: string[];
   bound_key_id: string;
@@ -350,6 +366,7 @@ export interface RecordSummary {
   issuer_kid: string;
   issued_at: number;
   is_shredded: boolean;
+  issuer_authority?: IssuerAuthority | null;
   history: RecordHistoryItem[];
 }
 
@@ -388,6 +405,7 @@ export interface RecordProofResponse {
   is_shredded: boolean;
   fields: Record<string, string> | null;
   available_fields: string[];
+  issuer_authority?: IssuerAuthority | null;
   history: RecordHistoryItem[];
 }
 
@@ -441,6 +459,7 @@ export interface RecordMutationResponse {
   record_commit: string;
   issuer_kid: string;
   issued_at: number;
+  issuer_authority?: IssuerAuthority | null;
   entry: LogEntryObj;
   checkpoint: CheckpointDict;
   smt_root_hex: string;
@@ -499,6 +518,8 @@ export interface OnlineVerifyResponse {
   dept: string;
   record_id: string;
   version: number;
+  issuer_kid?: string;
+  issuer_authority?: IssuerAuthority | null;
   checks: {
     checkpoint_signature: boolean;
     merkle_inclusion: boolean;

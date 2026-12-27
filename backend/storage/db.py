@@ -82,6 +82,15 @@ class SakshiDB:
                     anchored_at INTEGER NOT NULL
                 );
 
+                CREATE TABLE IF NOT EXISTS record_issuer_meta (
+                    origin TEXT NOT NULL,
+                    dept TEXT NOT NULL,
+                    record_id TEXT NOT NULL,
+                    version INTEGER NOT NULL,
+                    authority_json TEXT NOT NULL,
+                    PRIMARY KEY (origin, dept, record_id, version)
+                );
+
                 CREATE INDEX IF NOT EXISTS idx_public_log_record
                     ON public_log_entries (origin, dept, record_id, version);
                 CREATE INDEX IF NOT EXISTS idx_checkpoints_origin
@@ -103,6 +112,7 @@ class SakshiDB:
                 DELETE FROM checkpoints;
                 DELETE FROM dept_vault;
                 DELETE FROM federation_anchors;
+                DELETE FROM record_issuer_meta;
                 """
             )
             self._conn.commit()
@@ -352,3 +362,42 @@ class SakshiDB:
                 "SELECT * FROM federation_anchors ORDER BY id ASC"
             ).fetchall()
             return [dict(r) for r in rows]
+
+    # --------------------------------------------------- record_issuer_meta
+    def upsert_issuer_meta(
+        self,
+        origin: str,
+        dept: str,
+        record_id: str,
+        version: int,
+        authority_json: str,
+    ) -> None:
+        with self._lock:
+            self._conn.execute(
+                """
+                INSERT INTO record_issuer_meta
+                    (origin, dept, record_id, version, authority_json)
+                VALUES (?, ?, ?, ?, ?)
+                ON CONFLICT(origin, dept, record_id, version) DO UPDATE SET
+                    authority_json = excluded.authority_json
+                """,
+                (origin, dept, record_id, version, authority_json),
+            )
+            self._conn.commit()
+
+    def get_issuer_meta(
+        self,
+        origin: str,
+        dept: str,
+        record_id: str,
+        version: int,
+    ) -> Optional[str]:
+        with self._lock:
+            row = self._conn.execute(
+                """
+                SELECT authority_json FROM record_issuer_meta
+                WHERE origin = ? AND dept = ? AND record_id = ? AND version = ?
+                """,
+                (origin, dept, record_id, version),
+            ).fetchone()
+            return str(row["authority_json"]) if row else None
