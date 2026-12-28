@@ -47,6 +47,7 @@ import { IssuerAuthorityCard } from "@/components/IssuerAuthorityCard";
 import { GeoEvidenceCard } from "@/components/GeoEvidenceCard";
 import { CameraQrScanner } from "@/components/CameraQrScanner";
 import { PrintableCertificate } from "@/components/PrintableCertificate";
+import { TrustAnchorBadge } from "@/components/TrustAnchorBadge";
 
 const LOCALE_OPTIONS: Array<{ code: Locale; label: string }> = [
   { code: "en", label: "EN" },
@@ -121,7 +122,21 @@ function VerifyPageContent() {
   const [activeHolderToken, setActiveHolderToken] = useState(paramH);
   const [unlockBusy, setUnlockBusy] = useState(false);
   const [unlockError, setUnlockError] = useState<string | null>(null);
+  const [isOffline, setIsOffline] = useState(false);
   const [scannerOpen, setScannerOpen] = useState(false);
+
+  useEffect(() => {
+    const syncOnline = () => {
+      setIsOffline(typeof navigator !== "undefined" ? !navigator.onLine : false);
+    };
+    syncOnline();
+    window.addEventListener("online", syncOnline);
+    window.addEventListener("offline", syncOnline);
+    return () => {
+      window.removeEventListener("online", syncOnline);
+      window.removeEventListener("offline", syncOnline);
+    };
+  }, []);
   const [receiptOpen, setReceiptOpen] = useState(false);
   const [printOpen, setPrintOpen] = useState(false);
   const [copiedLink, setCopiedLink] = useState(false);
@@ -641,6 +656,22 @@ function VerifyPageContent() {
                       <p className="mt-1 text-xs font-medium text-white/85 sm:text-sm">
                         {verdict.subtitle}
                       </p>
+                      <div className="mt-2 flex flex-wrap items-center gap-2">
+                        <TrustAnchorBadge
+                          dark
+                          origin={proof?.origin ?? cpState.checkpoint?.origin}
+                          publicKeyHex={
+                            proof?.keys.log_public_key?.public_key_hex ??
+                            (cpState.checkpoint ? lookupLogKey(cpState.checkpoint) : null)
+                          }
+                        />
+                        {isOffline && (
+                          <span className="inline-flex items-center gap-1 rounded-full bg-white/15 px-2.5 py-1 font-mono text-[10px] font-bold text-[#E1FF04]">
+                            <WifiOff className="h-3 w-3" />
+                            Offline Mode — Loaded from Cached App Shell · Ed25519 Checkpoint Verified Locally
+                          </span>
+                        )}
+                      </div>
                       {checkedAt && (
                         <p className="mt-2 font-mono text-[10.5px] font-semibold text-white/70">
                           {t("verifyPage.checkedAt")}: {formatIst(checkedAt)}

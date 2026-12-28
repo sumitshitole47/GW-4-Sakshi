@@ -1064,3 +1064,98 @@ export function getQrPngUrl(payload: string): string {
   url.searchParams.set("payload", payload);
   return url.toString();
 }
+
+// ---------------------------------------------------------------------------
+// Independent External Watchdog Node (Optional Separate Deployment)
+// ---------------------------------------------------------------------------
+export const WATCHDOG_BASE_URL = (
+  process.env.NEXT_PUBLIC_WATCHDOG_URL?.trim() || ""
+).replace(/\/+$/, "");
+
+export interface WatchdogVerifiedCheckpoint {
+  origin: string;
+  key_id: string;
+  size: number;
+  root_hex: string;
+  ts: number;
+  sig_hex: string;
+  public_key_hex: string;
+  verified_at: number;
+}
+
+export interface WatchdogAlert {
+  origin: string;
+  alert: string;
+  detail: string;
+  detected_at: number;
+  [key: string]: unknown;
+}
+
+export interface WatchdogHealthResponse {
+  status: string;
+  mode: string;
+  target_url: string;
+  pinned_mode: "env_pinned" | "tofu_pinned" | string;
+  last_check_at: number | null;
+  alert_count: number;
+}
+
+export interface WatchdogStatusResponse {
+  status: "HEALTHY" | "ALERT" | string;
+  mode: string;
+  target_url: string;
+  pinned_mode: "env_pinned" | "tofu_pinned" | string;
+  origins: string[];
+  pinned_keys: Record<string, { public_key_hex: string; key_id: string; source: string; pinned_at: number }>;
+  verified_checkpoints: Record<string, WatchdogVerifiedCheckpoint>;
+  alerts: WatchdogAlert[];
+  alert_count: number;
+  last_check_at: number | null;
+}
+
+export interface WatchdogPollResponse {
+  ok: boolean;
+  status: "HEALTHY" | "ALERT" | string;
+  mode: string;
+  pinned_mode: "env_pinned" | "tofu_pinned" | string;
+  results: Array<{
+    origin: string;
+    ok: boolean;
+    alert: string | null;
+    detail: string;
+    size?: number;
+    root_hex?: string;
+    checked_at: number;
+  }>;
+  alerts: WatchdogAlert[];
+  alert_count: number;
+  verified_checkpoints: Record<string, WatchdogVerifiedCheckpoint>;
+  last_check_at: number | null;
+}
+
+async function watchdogRequest<T>(path: string, options: RequestInit = {}): Promise<T> {
+  if (!WATCHDOG_BASE_URL) {
+    throw new ApiError("NEXT_PUBLIC_WATCHDOG_URL is not configured", 0, "Not configured", false);
+  }
+  const url = new URL(path, WATCHDOG_BASE_URL);
+  const res = await fetch(url.toString(), { ...options, cache: "no-store" });
+  if (!res.ok) {
+    throw new ApiError(`Watchdog request failed (${res.status})`, res.status);
+  }
+  return (await res.json()) as T;
+}
+
+export async function getWatchdogHealth(): Promise<WatchdogHealthResponse> {
+  return watchdogRequest<WatchdogHealthResponse>("/api/watchdog/health");
+}
+
+export async function getWatchdogStatus(): Promise<WatchdogStatusResponse> {
+  return watchdogRequest<WatchdogStatusResponse>("/api/watchdog/status");
+}
+
+export async function pollWatchdog(origin?: string): Promise<WatchdogPollResponse> {
+  const qs = origin ? `?origin=${encodeURIComponent(origin)}` : "";
+  return watchdogRequest<WatchdogPollResponse>(`/api/watchdog/poll${qs}`, {
+    method: "POST",
+  });
+}

@@ -715,6 +715,24 @@ def post_verify_online(
     )
 
 
+@app.get("/api/log/checkpoint")
+def get_log_checkpoint(origin: Optional[str] = Query(default=None)) -> Dict[str, Any]:
+    return engine.get_latest_checkpoint_bundle(origin=origin)
+
+
+@app.get("/api/log/consistency")
+def get_log_consistency(
+    old_size: int = Query(..., ge=0),
+    new_size: Optional[int] = Query(default=None, ge=0),
+    origin: Optional[str] = Query(default=None),
+) -> Dict[str, Any]:
+    return engine.get_consistency_proof(
+        old_size=old_size,
+        new_size=new_size,
+        origin=origin,
+    )
+
+
 @app.get("/api/monitor/status")
 def get_monitor_status(origin: Optional[str] = Query(default=None)) -> Dict[str, Any]:
     return engine.get_monitor_status(origin=origin)

@@ -1318,6 +1318,52 @@ class SakshiEngine:
                 "fork_checkpoints": list(self._fork_checkpoints),
             }
 
+    def get_latest_checkpoint_bundle(self, origin: Optional[str] = None) -> Dict[str, Any]:
+        """Return latest signed checkpoint and its public key hex (read-only)."""
+        with self._lock:
+            target = origin or MH_ORIGIN
+            if target not in self.logs:
+                raise KeyError(f"Unknown log origin '{target}'")
+            cp = self._get_latest_cp(target)
+            log_rec = self.key_registry.get_key_record(f"LOG:{target}", cp.key_id)
+            return {
+                "origin": target,
+                "checkpoint": cp.to_dict(),
+                "public_key_hex": log_rec.public_key_hex if log_rec else None,
+                "log_size": len(self.logs[target]),
+            }
+
+    def get_consistency_proof(
+        self,
+        old_size: int,
+        new_size: Optional[int] = None,
+        origin: Optional[str] = None,
+    ) -> Dict[str, Any]:
+        """Generate an RFC 6962 consistency proof between old_size and new_size (read-only)."""
+        with self._lock:
+            target = origin or MH_ORIGIN
+            if target not in self.logs:
+                raise KeyError(f"Unknown log origin '{target}'")
+            log = self.logs[target]
+            resolved_new = len(log) if new_size is None else new_size
+            if old_size < 0 or resolved_new < 0 or old_size > resolved_new or resolved_new > len(log):
+                raise ValueError(
+                    f"Invalid consistency proof bounds: old_size={old_size}, new_size={resolved_new}, log_size={len(log)}"
+                )
+            proof_bytes = log.consistency_proof(old_size, resolved_new)
+            old_root = log.root(old_size).hex()
+            new_root = log.root(resolved_new).hex()
+            cp = self._get_latest_cp(target)
+            return {
+                "origin": target,
+                "old_size": old_size,
+                "new_size": resolved_new,
+                "old_root_hex": old_root,
+                "new_root_hex": new_root,
+                "consistency_proof": [p.hex() for p in proof_bytes],
+                "checkpoint": cp.to_dict(),
+            }
+
     def run_monitor_audit(self, origin: Optional[str] = None) -> Dict[str, Any]:
         with self._lock:
             target = origin or MH_ORIGIN

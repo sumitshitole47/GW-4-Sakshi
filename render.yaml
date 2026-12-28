@@ -15,3 +15,18 @@ services:
         sync: false
       - key: CORS_ORIGINS
         value: https://your-sakshi-frontend.vercel.app
+
+  - type: web
+    name: sakshi-watchdog
+    runtime: docker
+    plan: free
+    rootDir: watchdog
+    dockerfilePath: ./Dockerfile
+    healthCheckPath: /api/watchdog/health
+    envVars:
+      - key: SAKSHI_TARGET_URL
+        value: https://sakshi-backend.onrender.com
+      - key: PINNED_LOG_KEYS_JSON
+        sync: false
+      - key: CORS_ORIGINS
+        value: https://your-sakshi-frontend.vercel.app

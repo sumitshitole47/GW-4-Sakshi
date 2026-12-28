@@ -1,0 +1,16 @@
+{
+  "name": "SAKSHI (साक्षी) — Bharat Trust Log",
+  "short_name": "SAKSHI",
+  "description": "Citizen-witnessed verifiable transparency log with offline Ed25519 checkpoint verification.",
+  "start_url": "/verify",
+  "display": "standalone",
+  "background_color": "#F1F2EE",
+  "theme_color": "#0B2E22",
+  "icons": [
+    {
+      "src": "/favicon.ico",
+      "sizes": "64x64 32x32 24x24 16x16",
+      "type": "image/x-icon"
+    }
+  ]
+}

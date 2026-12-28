@@ -6,6 +6,7 @@ import {
   JetBrains_Mono,
 } from "next/font/google";
 import { I18nProvider } from "@/lib/i18n";
+import { ServiceWorkerRegistrar } from "@/components/ServiceWorkerRegistrar";
 import "./globals.css";
 
 const bricolageGrotesque = Bricolage_Grotesque({
@@ -37,6 +38,7 @@ const jetbrainsMono = JetBrains_Mono({
 export const metadata: Metadata = {
   title: "SAKSHI (साक्षी) — Bharat Trust Log",
   description: "Citizen-Witnessed Government Records",
+  manifest: "/manifest.webmanifest",
 };
 
 export default function RootLayout({ children }: LayoutProps<"/">) {
@@ -46,6 +48,7 @@ export default function RootLayout({ children }: LayoutProps<"/">) {
       className={`${bricolageGrotesque.variable} ${plusJakartaSans.variable} ${notoSansDevanagari.variable} ${jetbrainsMono.variable} h-full antialiased`}
     >
       <body className="min-h-full flex flex-col bg-[#F1F2EE] text-[#0B2E22] font-sans overflow-x-clip">
+        <ServiceWorkerRegistrar />
         <I18nProvider>{children}</I18nProvider>
       </body>
     </html>

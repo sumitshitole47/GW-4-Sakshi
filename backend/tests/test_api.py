@@ -419,6 +419,23 @@ def test_qr_png_and_keys_never_expose_private_keys(client_and_db: tuple[TestClie
     assert qr_resp.headers["content-type"] == "image/png"
     assert qr_resp.content.startswith(b"\x89PNG\r\n\x1a\n")
 
+    # Demo endpoint works indirectly; also test read-only /api/log/checkpoint and /api/log/consistency
+    cp_resp = client.get("/api/log/checkpoint", params={"origin": "sakshi.in/mh-revenue"})
+    assert cp_resp.status_code == 200
+    cp_data = cp_resp.json()
+    assert cp_data["log_size"] == 10
+    assert cp_data["public_key_hex"] and len(cp_data["public_key_hex"]) == 64
+
+    cons_resp = client.get(
+        "/api/log/consistency",
+        params={"origin": "sakshi.in/mh-revenue", "old_size": 5, "new_size": 10},
+    )
+    assert cons_resp.status_code == 200
+    cons = cons_resp.json()
+    assert cons["old_size"] == 5 and cons["new_size"] == 10
+    assert len(cons["consistency_proof"]) > 0
+    assert client.get("/api/log/consistency", params={"old_size": 10, "new_size": 5}).status_code == 400
+
     # Keys endpoint must NEVER leak private keys
     keys_resp = client.get("/api/keys")
     assert keys_resp.status_code == 200

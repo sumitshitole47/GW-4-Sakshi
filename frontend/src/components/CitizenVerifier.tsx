@@ -69,6 +69,7 @@ import { PrintableCertificate } from "./PrintableCertificate";
 import { IssuerAuthorityCard } from "./IssuerAuthorityCard";
 import { GeoEvidenceCard } from "./GeoEvidenceCard";
 import { CameraQrScanner } from "./CameraQrScanner";
+import { TrustAnchorBadge } from "./TrustAnchorBadge";
 import { MagneticButton } from "./motion/MagneticButton";
 
 export interface CitizenVerifierProps {
@@ -1311,6 +1312,11 @@ export function CitizenVerifier({
                           {loadingProof && (
                             <Loader2 className="h-4 w-4 animate-spin text-[#14C8FF]" />
                           )}
+                          <TrustAnchorBadge
+                            dark
+                            origin={proof.origin}
+                            publicKeyHex={proof.keys.log_public_key?.public_key_hex}
+                          />
                         </div>
                         <p className="mt-2.5 max-w-xl text-sm leading-relaxed text-white/82">
                           {verdict.detail}
