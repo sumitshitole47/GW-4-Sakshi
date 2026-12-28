@@ -257,11 +257,13 @@ export function DepartmentConsole({
     dept: string;
     version: number;
     checkpointQr: string;
+    holderToken?: string | null;
     officerName?: string;
     officeName?: string;
   } | null>(null);
   const [certModalOpen, setCertModalOpen] = useState(false);
   const [certModalProof, setCertModalProof] = useState<RecordProofResponse | null>(null);
+  const [certModalHolderToken, setCertModalHolderToken] = useState<string | null>(null);
   const [certLoading, setCertLoading] = useState(false);
 
   // Issue New Record form state
@@ -588,6 +590,7 @@ export function DepartmentConsole({
         dept: res.dept,
         version: res.version,
         checkpointQr: res.checkpoint.qr_payload,
+        holderToken: res.holder_token ?? null,
         officerName: res.issuer_authority?.officer_name ?? officer?.name,
         officeName: res.issuer_authority?.office_name ?? officer?.office_name,
       });
@@ -665,6 +668,7 @@ export function DepartmentConsole({
         dept: res.dept,
         version: res.version,
         checkpointQr: res.checkpoint.qr_payload,
+        holderToken: res.holder_token ?? null,
         officerName: res.issuer_authority?.officer_name ?? officer?.name,
         officeName: res.issuer_authority?.office_name ?? officer?.office_name,
       });
@@ -678,11 +682,21 @@ export function DepartmentConsole({
     }
   };
 
-  const handleOpenIssuedCertificate = async (recordId: string, dept: string, version: number) => {
+  const handleOpenIssuedCertificate = async (
+    recordId: string,
+    dept: string,
+    version: number,
+    holderToken?: string | null
+  ) => {
     setCertLoading(true);
     try {
-      const p = await getRecordProof(recordId, { dept, version });
+      const p = await getRecordProof(recordId, {
+        dept,
+        version,
+        holderToken: holderToken || undefined,
+      });
       setCertModalProof(p);
+      setCertModalHolderToken(holderToken ?? null);
       setCertModalOpen(true);
     } catch (err) {
       showToast({
@@ -1113,6 +1127,30 @@ export function DepartmentConsole({
                       {issuedCertBanner.officeName ? ` · ${issuedCertBanner.officeName}` : ""}
                     </p>
                   )}
+                  {issuedCertBanner.holderToken && (
+                    <div className="mt-1.5 flex flex-wrap items-center gap-2 text-[10.5px]">
+                      <span className="font-mono text-[#14C8FF]">
+                        Citizen QR Token (embedded in link/QR): {issuedCertBanner.holderToken}
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() =>
+                          void handleCopy("issued-holder-token", issuedCertBanner.holderToken!)
+                        }
+                        className="inline-flex cursor-pointer items-center gap-1 rounded-full bg-white/15 px-2 py-0.5 font-mono text-[10px] font-bold text-[#E1FF04] hover:bg-white/25"
+                      >
+                        {copiedKeyId === "issued-holder-token" ? (
+                          <>
+                            <Check className="h-2.5 w-2.5" /> Copied
+                          </>
+                        ) : (
+                          <>
+                            <Copy className="h-2.5 w-2.5" /> Copy token
+                          </>
+                        )}
+                      </button>
+                    </div>
+                  )}
                 </div>
               </div>
 
@@ -1124,7 +1162,8 @@ export function DepartmentConsole({
                     void handleOpenIssuedCertificate(
                       issuedCertBanner.recordId,
                       issuedCertBanner.dept,
-                      issuedCertBanner.version
+                      issuedCertBanner.version,
+                      issuedCertBanner.holderToken
                     )
                   }
                   className="inline-flex cursor-pointer items-center gap-1.5 rounded-full bg-[#E1FF04] px-3.5 py-2 text-xs font-extrabold text-[#0B2E22] transition hover:bg-white disabled:opacity-60"
@@ -1141,6 +1180,7 @@ export function DepartmentConsole({
                     recordId: issuedCertBanner.recordId,
                     version: issuedCertBanner.version,
                     checkpointPayload: issuedCertBanner.checkpointQr,
+                    holderToken: issuedCertBanner.holderToken ?? undefined,
                   })}
                   target="_blank"
                   rel="noreferrer"
@@ -2182,6 +2222,7 @@ export function DepartmentConsole({
         onClose={() => setCertModalOpen(false)}
         proof={certModalProof}
         verdictTone="emerald"
+        holderToken={certModalHolderToken}
       />
     </div>
   );

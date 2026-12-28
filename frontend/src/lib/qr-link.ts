@@ -9,6 +9,7 @@ export interface BuildVerifyQrUrlParams {
   recordId?: string | null;
   version?: number | null;
   checkpointPayload?: string | null;
+  holderToken?: string | null;
 }
 
 export function getVerifyBaseUrl(): string {
@@ -24,12 +25,14 @@ export function getVerifyBaseUrl(): string {
 
 /**
  * Build a clickable verification URL for QR codes so any native iPhone/Android camera
- * opens `/verify` directly and auto-verifies the document (plus embeds the offline checkpoint).
+ * opens `/verify` directly and auto-verifies the document (plus embeds the offline checkpoint
+ * and optional per-record citizen holder capability token).
  */
 export function buildVerifyQrUrl({
   recordId,
   version,
   checkpointPayload,
+  holderToken,
 }: BuildVerifyQrUrlParams): string {
   const baseUrl = getVerifyBaseUrl();
   const params: string[] = [];
@@ -42,6 +45,9 @@ export function buildVerifyQrUrl({
   }
   if (checkpointPayload && checkpointPayload.trim().length > 0) {
     params.push(`cp=${encodeURIComponent(extractCheckpointPayload(checkpointPayload))}`);
+  }
+  if (holderToken && holderToken.trim().length > 0) {
+    params.push(`h=${encodeURIComponent(holderToken.trim())}`);
   }
 
   if (params.length === 0) {
@@ -101,16 +107,18 @@ export function parseVerifyQrTarget(rawInput: string): {
   id: string | null;
   v: number | null;
   cp: string | null;
+  h: string | null;
 } {
   const trimmed = rawInput.trim();
-  if (!trimmed) return { id: null, v: null, cp: null };
+  if (!trimmed) return { id: null, v: null, cp: null, h: null };
 
   if (
     trimmed.startsWith("http://") ||
     trimmed.startsWith("https://") ||
     trimmed.startsWith("/") ||
     trimmed.includes("?id=") ||
-    trimmed.includes("?cp=")
+    trimmed.includes("?cp=") ||
+    trimmed.includes("?h=")
   ) {
     try {
       const parsed = new URL(
@@ -120,11 +128,13 @@ export function parseVerifyQrTarget(rawInput: string): {
       const id = parsed.searchParams.get("id");
       const vRaw = parsed.searchParams.get("v");
       const cp = parsed.searchParams.get("cp");
+      const h = parsed.searchParams.get("h");
       const vParsed = vRaw ? Number(vRaw) : NaN;
       return {
         id: id && id.trim() ? id.trim() : null,
         v: Number.isInteger(vParsed) && vParsed >= 1 ? vParsed : null,
         cp: cp && cp.trim() ? cp.trim() : null,
+        h: h && h.trim() ? h.trim() : null,
       };
     } catch {
       // ignore and fall back
@@ -136,5 +146,6 @@ export function parseVerifyQrTarget(rawInput: string): {
     id: null,
     v: null,
     cp: extractCheckpointPayload(trimmed),
+    h: null,
   };
 }

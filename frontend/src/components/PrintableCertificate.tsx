@@ -24,6 +24,7 @@ export interface PrintableCertificateProps {
   onClose: () => void;
   proof: RecordProofResponse | null;
   verdictTone: "emerald" | "amber" | "crimson";
+  holderToken?: string | null;
 }
 
 function truncateHash(hex: string | null | undefined, head = 12, tail = 10): string {
@@ -50,6 +51,7 @@ export function PrintableCertificate({
   onClose,
   proof,
   verdictTone,
+  holderToken,
 }: PrintableCertificateProps) {
   const { t } = useI18n();
   const deptLabel = useDeptLabel(proof?.dept ?? "");
@@ -83,6 +85,7 @@ export function PrintableCertificate({
         recordId: proof.record_id,
         version: proof.version,
         checkpointPayload: proof.checkpoint.qr_payload,
+        holderToken: holderToken || undefined,
       })
     : "";
 
@@ -280,6 +283,15 @@ export function PrintableCertificate({
                             </div>
                           ))}
                       </dl>
+                    ) : !proof.pii_unlocked ? (
+                      <div className="rounded-xl border border-[#0B2E22]/15 bg-[#FAF9F6] p-4 text-xs font-medium text-[#0B2E22]/75">
+                        <div className="font-extrabold text-[#0B2E22]">
+                          Citizen Privacy Lock Active — Zero PII Exposed
+                        </div>
+                        <p className="mt-1">
+                          Public cryptographic proof verified without exposing personal fields. Present the citizen&apos;s QR holder token to unlock encrypted vault fields.
+                        </p>
+                      </div>
                     ) : (
                       <div className="rounded-xl border border-dashed border-[#0B2E22]/20 p-4 text-center text-xs text-[#0B2E22]/60">
                         {t("common.noData")}

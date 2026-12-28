@@ -53,7 +53,7 @@ const EN_STRINGS: Record<string, string> = {
   "sidebar.cachedTrust": "Offline Keys Ready",
   "sidebar.recordsCount": "{count} entries",
   "sidebar.trustNote":
-    "SAKSHI verifies records mathematically — zero personal data is ever stored on the public log.",
+    "Zero personal data in the public log; encrypted vault fields require the citizen's QR holder token or issuing officer.",
 
   "guide.title": "How SAKSHI Protects Records",
   "guide.step1Title": "1. Tamper-Evident Fingerprint",
@@ -522,7 +522,7 @@ const EN_STRINGS: Record<string, string> = {
   "showcase.phrase2": "offline via a 142B QR",
   "showcase.phrase3": "in 0.2 milliseconds",
   "showcase.phrase4": "with zero leaked PII",
-  "showcase.heroSubtitle": "Citizen-witnessed transparency log that catches post-issuance edits, deletions, and lying servers using open math — zero personal data ever published.",
+  "showcase.heroSubtitle": "Citizen-witnessed transparency log that catches post-issuance edits, deletions, and lying servers using open math. Zero personal data in the public log; encrypted vault fields require the citizen's QR holder token or issuing officer.",
   "showcase.ctaVerify": "Verify a 7/12 Record",
   "showcase.ctaHack": "Try Live Insider Hack",
   "showcase.stageHealthy": "INTEGRITY HEALTHY",

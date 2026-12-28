@@ -8,14 +8,26 @@ cross-state federation, red-team lab, and live RFC 6962 benchmark APIs.
 from __future__ import annotations
 
 import io
+import json
+import logging
 import os
+import threading
 from typing import Any, Dict, List, Literal, Optional
 
 import qrcode
 from fastapi import Depends, FastAPI, Header, HTTPException, Query, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse, Response
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator
+
+logger = logging.getLogger("sakshi.api")
+_compute_lock = threading.Lock()
+
+MAX_RECORD_ID_LEN = 120
+MAX_FIELDS_COUNT = 30
+MAX_FIELD_KEY_LEN = 80
+MAX_FIELD_VALUE_LEN = 2_000
+MAX_FIELDS_JSON_BYTES = 20_000
 
 from api.auth import (
     assert_dept_access,
@@ -95,9 +107,66 @@ async def _value_error_handler(_: Request, exc: ValueError) -> JSONResponse:
     return JSONResponse(status_code=400, content={"detail": str(exc)})
 
 
+@app.exception_handler(PermissionError)
+async def _permission_error_handler(_: Request, exc: PermissionError) -> JSONResponse:
+    return JSONResponse(status_code=403, content={"detail": str(exc)})
+
+
 @app.exception_handler(Exception)
-async def _unhandled_error_handler(_: Request, __: Exception) -> JSONResponse:
+async def _unhandled_error_handler(_: Request, exc: Exception) -> JSONResponse:
+    logger.exception("Unhandled exception in SAKSHI API: %s", exc)
     return JSONResponse(status_code=500, content={"detail": "Internal server error"})
+
+
+def _extract_pii_access(
+    record_id: str,
+    dept: Optional[str],
+    h: Optional[str],
+    holder_token: Optional[str],
+    x_holder_token: Optional[str],
+    authorization: Optional[str],
+) -> tuple[Optional[str], bool]:
+    """Resolve optional holder token and check whether caller holds authorized officer RBAC."""
+    resolved_token = (holder_token or h or x_holder_token or "").strip() or None
+    pii_authorized = False
+    if authorization:
+        try:
+            officer = get_current_officer(authorization)
+            if officer.get("role") == "CHIEF_ADMIN":
+                pii_authorized = True
+            else:
+                try:
+                    _, resolved_dept = engine.resolve_record_location(record_id, dept)
+                    if resolved_dept in officer.get("allowed_depts", []):
+                        pii_authorized = True
+                except KeyError:
+                    pass
+        except HTTPException:
+            # Stale or invalid bearer token degrades to anonymous (does not block public proof check)
+            pii_authorized = False
+    return resolved_token, pii_authorized
+
+
+def _validate_fields_dict(value: Dict[str, Any]) -> Dict[str, Any]:
+    if not isinstance(value, dict) or len(value) == 0:
+        raise ValueError("fields must be a non-empty object")
+    if len(value) > MAX_FIELDS_COUNT:
+        raise ValueError(f"fields cannot exceed {MAX_FIELDS_COUNT} keys (got {len(value)})")
+    normalized: Dict[str, str] = {}
+    for raw_k, raw_v in value.items():
+        k = str(raw_k).strip()
+        if not k:
+            raise ValueError("field keys must be non-empty")
+        if len(k) > MAX_FIELD_KEY_LEN:
+            raise ValueError(f"field key '{k[:24]}…' exceeds {MAX_FIELD_KEY_LEN} characters")
+        v = str(raw_v)
+        if len(v) > MAX_FIELD_VALUE_LEN:
+            raise ValueError(f"field '{k}' value exceeds {MAX_FIELD_VALUE_LEN} characters (got {len(v)})")
+        normalized[k] = v
+    total_bytes = len(json.dumps(normalized, ensure_ascii=False).encode("utf-8"))
+    if total_bytes > MAX_FIELDS_JSON_BYTES:
+        raise ValueError(f"total serialized fields exceed {MAX_FIELDS_JSON_BYTES} bytes (got {total_bytes})")
+    return normalized
 
 
 # ---------------------------------------------------------------------------
@@ -121,10 +190,25 @@ class GeoEvidenceInput(BaseModel):
 
 class IssueRecordRequest(BaseModel):
     dept: str = Field(..., min_length=1, examples=["REV-LAND"])
-    record_id: str = Field(..., min_length=1, examples=["7-12/PUNE/2026/9001"])
+    record_id: str = Field(..., min_length=1, max_length=MAX_RECORD_ID_LEN, examples=["7-12/PUNE/2026/9001"])
     fields: Dict[str, Any] = Field(..., min_length=1)
     issued_at: Optional[int] = None
     geo_evidence: Optional[GeoEvidenceInput] = None
+
+    @field_validator("record_id")
+    @classmethod
+    def _strip_record_id(cls, v: str) -> str:
+        s = v.strip()
+        if not s:
+            raise ValueError("record_id must be non-empty")
+        if len(s) > MAX_RECORD_ID_LEN:
+            raise ValueError(f"record_id must be at most {MAX_RECORD_ID_LEN} characters")
+        return s
+
+    @field_validator("fields")
+    @classmethod
+    def _limit_fields(cls, v: Dict[str, Any]) -> Dict[str, Any]:
+        return _validate_fields_dict(v)
 
 
 class CorrectRecordRequest(BaseModel):
@@ -133,9 +217,14 @@ class CorrectRecordRequest(BaseModel):
     issued_at: Optional[int] = None
     geo_evidence: Optional[GeoEvidenceInput] = None
 
+    @field_validator("fields")
+    @classmethod
+    def _limit_fields(cls, v: Dict[str, Any]) -> Dict[str, Any]:
+        return _validate_fields_dict(v)
+
 
 class RevokeRecordRequest(BaseModel):
-    reason: str = Field(default="Revoked by issuing authority", min_length=1)
+    reason: str = Field(default="Revoked by issuing authority", min_length=1, max_length=500)
     dept: Optional[str] = None
     issued_at: Optional[int] = None
 
@@ -144,6 +233,8 @@ class DisclosureRequest(BaseModel):
     reveal_keys: List[str] = Field(..., min_length=1)
     dept: Optional[str] = None
     version: Optional[int] = None
+    holder_token: Optional[str] = None
+    h: Optional[str] = None
 
 
 class VerifyDisclosureRequest(BaseModel):
@@ -158,11 +249,13 @@ class ShredRecordRequest(BaseModel):
 
 
 class OnlineVerifyRequest(BaseModel):
-    record_id: str = Field(..., min_length=1)
+    record_id: str = Field(..., min_length=1, max_length=MAX_RECORD_ID_LEN)
     dept: Optional[str] = None
     version: Optional[int] = None
     entry_json: Optional[str] = None
     leaf_index: Optional[int] = None
+    holder_token: Optional[str] = None
+    h: Optional[str] = None
 
 
 class RotateKeyRequest(BaseModel):
@@ -208,13 +301,13 @@ class RedTeamAttackRequest(BaseModel):
 
 
 class FuzzRequest(BaseModel):
-    trials: int = Field(default=320, ge=16, le=1600)
-    honest_trials: int = Field(default=80, ge=10, le=400)
+    trials: int = Field(default=100, ge=16, le=100)
+    honest_trials: int = Field(default=40, ge=10, le=50)
 
 
 class BenchmarkRequest(BaseModel):
-    records: int = Field(default=100_000, ge=100, le=250_000)
-    probes: int = Field(default=500, ge=10, le=2_000)
+    records: int = Field(default=100_000, ge=100, le=100_000)
+    probes: int = Field(default=500, ge=10, le=500)
 
 
 # ---------------------------------------------------------------------------
@@ -289,14 +382,35 @@ def list_records(dept: Optional[str] = Query(default=None)) -> Dict[str, Any]:
     return {"records": records, "count": len(records)}
 
 
+@app.get("/api/record/demo-holder-token")
+def get_demo_holder_token_query(
+    record_id: str = Query(..., min_length=1, max_length=MAX_RECORD_ID_LEN),
+    dept: Optional[str] = Query(default=None),
+) -> Dict[str, Any]:
+    return engine.get_demo_holder_token(record_id=record_id, dept=dept)
+
+
 @app.get("/api/record/proof")
 def get_record_proof_query(
-    record_id: str = Query(..., min_length=1),
+    record_id: str = Query(..., min_length=1, max_length=MAX_RECORD_ID_LEN),
     dept: Optional[str] = Query(default=None),
     version: Optional[int] = Query(default=None),
+    h: Optional[str] = Query(default=None),
+    holder_token: Optional[str] = Query(default=None),
+    x_holder_token: Optional[str] = Header(default=None, alias="X-Holder-Token"),
+    authorization: Optional[str] = Header(default=None),
 ) -> Dict[str, Any]:
+    resolved_token, pii_authorized = _extract_pii_access(
+        record_id, dept, h, holder_token, x_holder_token, authorization
+    )
     return _ensure_issuer_authority(
-        engine.get_record_proof(record_id=record_id, dept=dept, version=version)
+        engine.get_record_proof(
+            record_id=record_id,
+            dept=dept,
+            version=version,
+            holder_token=resolved_token,
+            pii_authorized=pii_authorized,
+        )
     )
 
 
@@ -376,14 +490,29 @@ def post_revoke_record_query(
 @app.post("/api/record/disclosure")
 def post_disclosure_query(
     body: DisclosureRequest,
-    record_id: str = Query(..., min_length=1),
+    record_id: str = Query(..., min_length=1, max_length=MAX_RECORD_ID_LEN),
     dept: Optional[str] = Query(default=None),
+    h: Optional[str] = Query(default=None),
+    holder_token: Optional[str] = Query(default=None),
+    x_holder_token: Optional[str] = Header(default=None, alias="X-Holder-Token"),
+    authorization: Optional[str] = Header(default=None),
 ) -> Dict[str, Any]:
+    resolved_dept = body.dept or dept
+    resolved_token, pii_authorized = _extract_pii_access(
+        record_id,
+        resolved_dept,
+        body.h or h,
+        body.holder_token or holder_token,
+        x_holder_token,
+        authorization,
+    )
     return engine.create_disclosure(
         record_id=record_id,
         reveal_keys=body.reveal_keys,
-        dept=body.dept or dept,
+        dept=resolved_dept,
         version=body.version,
+        holder_token=resolved_token,
+        pii_authorized=pii_authorized,
     )
 
 
@@ -408,14 +537,35 @@ def post_shred_record_query(
 # ---------------------------------------------------------------------------
 # Records — Path-Param Routes ({record_id:path} supports slashes like 7-12/PUNE/2026/0042)
 # ---------------------------------------------------------------------------
+@app.get("/api/records/{record_id:path}/demo-holder-token")
+def get_demo_holder_token(
+    record_id: str,
+    dept: Optional[str] = Query(default=None),
+) -> Dict[str, Any]:
+    return engine.get_demo_holder_token(record_id=record_id, dept=dept)
+
+
 @app.get("/api/records/{record_id:path}/proof")
 def get_record_proof(
     record_id: str,
     dept: Optional[str] = Query(default=None),
     version: Optional[int] = Query(default=None),
+    h: Optional[str] = Query(default=None),
+    holder_token: Optional[str] = Query(default=None),
+    x_holder_token: Optional[str] = Header(default=None, alias="X-Holder-Token"),
+    authorization: Optional[str] = Header(default=None),
 ) -> Dict[str, Any]:
+    resolved_token, pii_authorized = _extract_pii_access(
+        record_id, dept, h, holder_token, x_holder_token, authorization
+    )
     return _ensure_issuer_authority(
-        engine.get_record_proof(record_id=record_id, dept=dept, version=version)
+        engine.get_record_proof(
+            record_id=record_id,
+            dept=dept,
+            version=version,
+            holder_token=resolved_token,
+            pii_authorized=pii_authorized,
+        )
     )
 
 
@@ -467,12 +617,27 @@ def post_create_disclosure(
     record_id: str,
     body: DisclosureRequest,
     dept: Optional[str] = Query(default=None),
+    h: Optional[str] = Query(default=None),
+    holder_token: Optional[str] = Query(default=None),
+    x_holder_token: Optional[str] = Header(default=None, alias="X-Holder-Token"),
+    authorization: Optional[str] = Header(default=None),
 ) -> Dict[str, Any]:
+    resolved_dept = body.dept or dept
+    resolved_token, pii_authorized = _extract_pii_access(
+        record_id,
+        resolved_dept,
+        body.h or h,
+        body.holder_token or holder_token,
+        x_holder_token,
+        authorization,
+    )
     return engine.create_disclosure(
         record_id=record_id,
         reveal_keys=body.reveal_keys,
-        dept=body.dept or dept,
+        dept=resolved_dept,
         version=body.version,
+        holder_token=resolved_token,
+        pii_authorized=pii_authorized,
     )
 
 
@@ -499,21 +664,44 @@ def post_shred_record(
 # ---------------------------------------------------------------------------
 @app.get("/api/verify/online")
 def get_verify_online(
-    record_id: str = Query(..., min_length=1),
+    record_id: str = Query(..., min_length=1, max_length=MAX_RECORD_ID_LEN),
     dept: Optional[str] = Query(default=None),
     version: Optional[int] = Query(default=None),
+    h: Optional[str] = Query(default=None),
+    holder_token: Optional[str] = Query(default=None),
+    x_holder_token: Optional[str] = Header(default=None, alias="X-Holder-Token"),
+    authorization: Optional[str] = Header(default=None),
 ) -> Dict[str, Any]:
+    resolved_token, pii_authorized = _extract_pii_access(
+        record_id, dept, h, holder_token, x_holder_token, authorization
+    )
     return _ensure_issuer_authority(
         engine.verify_online(
             record_id=record_id,
             dept=dept,
             version=version,
+            holder_token=resolved_token,
+            pii_authorized=pii_authorized,
         )
     )
 
 
 @app.post("/api/verify/online")
-def post_verify_online(body: OnlineVerifyRequest) -> Dict[str, Any]:
+def post_verify_online(
+    body: OnlineVerifyRequest,
+    h: Optional[str] = Query(default=None),
+    holder_token: Optional[str] = Query(default=None),
+    x_holder_token: Optional[str] = Header(default=None, alias="X-Holder-Token"),
+    authorization: Optional[str] = Header(default=None),
+) -> Dict[str, Any]:
+    resolved_token, pii_authorized = _extract_pii_access(
+        body.record_id,
+        body.dept,
+        body.h or h,
+        body.holder_token or holder_token,
+        x_holder_token,
+        authorization,
+    )
     return _ensure_issuer_authority(
         engine.verify_online(
             record_id=body.record_id,
@@ -521,6 +709,8 @@ def post_verify_online(body: OnlineVerifyRequest) -> Dict[str, Any]:
             version=body.version,
             entry_json=body.entry_json,
             leaf_index=body.leaf_index,
+            holder_token=resolved_token,
+            pii_authorized=pii_authorized,
         )
     )
 
@@ -585,17 +775,33 @@ def post_redteam_restore(officer: Dict[str, Any] = Depends(get_current_officer))
 
 
 @app.post("/api/redteam/fuzz")
-def post_redteam_fuzz(body: Optional[FuzzRequest] = None, officer: Dict[str, Any] = Depends(get_current_officer)) -> Dict[str, Any]:
-    require_admin(officer)
-    req = body or FuzzRequest()
-    return run_suite(attack_trials=req.trials, honest_trials=req.honest_trials)
+def post_redteam_fuzz(body: Optional[FuzzRequest] = None) -> Dict[str, Any]:
+    # Purely in-memory compute route; capped and guarded against concurrent DoS.
+    if not _compute_lock.acquire(blocking=False):
+        raise HTTPException(
+            status_code=429,
+            detail="A compute job is already running. Please retry in a few seconds.",
+        )
+    try:
+        req = body or FuzzRequest()
+        return run_suite(attack_trials=req.trials, honest_trials=req.honest_trials)
+    finally:
+        _compute_lock.release()
 
 
 @app.post("/api/benchmark/run")
-def post_benchmark_run(body: Optional[BenchmarkRequest] = None, officer: Dict[str, Any] = Depends(get_current_officer)) -> Dict[str, Any]:
-    require_admin(officer)
-    req = body or BenchmarkRequest()
-    return run_benchmark(n=req.records, probes=req.probes)
+def post_benchmark_run(body: Optional[BenchmarkRequest] = None) -> Dict[str, Any]:
+    # Purely in-memory compute route; capped and guarded against concurrent DoS.
+    if not _compute_lock.acquire(blocking=False):
+        raise HTTPException(
+            status_code=429,
+            detail="A compute job is already running. Please retry in a few seconds.",
+        )
+    try:
+        req = body or BenchmarkRequest()
+        return run_benchmark(n=req.records, probes=req.probes)
+    finally:
+        _compute_lock.release()
 
 
 # ---------------------------------------------------------------------------

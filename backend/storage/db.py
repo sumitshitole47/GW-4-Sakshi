@@ -100,6 +100,28 @@ class SakshiDB:
                     PRIMARY KEY (origin, dept, record_id, version)
                 );
 
+                CREATE TABLE IF NOT EXISTS signing_keys (
+                    entity TEXT NOT NULL,
+                    key_id TEXT NOT NULL,
+                    seed_material TEXT NOT NULL,
+                    public_key_hex TEXT NOT NULL,
+                    created_at INTEGER NOT NULL,
+                    revoked_at INTEGER,
+                    revocation_reason TEXT NOT NULL DEFAULT '',
+                    is_active INTEGER NOT NULL DEFAULT 1,
+                    PRIMARY KEY (entity, key_id)
+                );
+
+                CREATE TABLE IF NOT EXISTS record_holder_tokens (
+                    origin TEXT NOT NULL,
+                    dept TEXT NOT NULL,
+                    record_id TEXT NOT NULL,
+                    token_hash TEXT NOT NULL,
+                    token_enc TEXT NOT NULL DEFAULT '',
+                    is_demo_seeded INTEGER NOT NULL DEFAULT 0,
+                    PRIMARY KEY (origin, dept, record_id)
+                );
+
                 CREATE INDEX IF NOT EXISTS idx_public_log_record
                     ON public_log_entries (origin, dept, record_id, version);
                 CREATE INDEX IF NOT EXISTS idx_checkpoints_origin
@@ -123,6 +145,8 @@ class SakshiDB:
                 DELETE FROM federation_anchors;
                 DELETE FROM record_issuer_meta;
                 DELETE FROM record_geo_meta;
+                DELETE FROM signing_keys;
+                DELETE FROM record_holder_tokens;
                 """
             )
             self._conn.commit()
@@ -450,3 +474,97 @@ class SakshiDB:
                 (origin, dept, record_id, version),
             ).fetchone()
             return str(row["meta_json"]) if row else None
+
+    # ---------------------------------------------------------- signing_keys
+    def upsert_signing_key(
+        self,
+        entity: str,
+        key_id: str,
+        seed_material: str,
+        public_key_hex: str,
+        created_at: int,
+        revoked_at: Optional[int],
+        revocation_reason: str,
+        is_active: bool,
+    ) -> None:
+        with self._lock:
+            self._conn.execute(
+                """
+                INSERT INTO signing_keys
+                    (entity, key_id, seed_material, public_key_hex, created_at, revoked_at, revocation_reason, is_active)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                ON CONFLICT(entity, key_id) DO UPDATE SET
+                    seed_material = excluded.seed_material,
+                    public_key_hex = excluded.public_key_hex,
+                    created_at = excluded.created_at,
+                    revoked_at = excluded.revoked_at,
+                    revocation_reason = excluded.revocation_reason,
+                    is_active = excluded.is_active
+                """,
+                (
+                    entity,
+                    key_id,
+                    seed_material,
+                    public_key_hex,
+                    int(created_at),
+                    int(revoked_at) if revoked_at is not None else None,
+                    revocation_reason or "",
+                    1 if is_active else 0,
+                ),
+            )
+            self._conn.commit()
+
+    def get_signing_keys(self) -> List[Dict[str, Any]]:
+        with self._lock:
+            rows = self._conn.execute(
+                "SELECT * FROM signing_keys ORDER BY entity ASC, created_at ASC, key_id ASC"
+            ).fetchall()
+            return [dict(r) for r in rows]
+
+    # -------------------------------------------------- record_holder_tokens
+    def upsert_holder_token(
+        self,
+        origin: str,
+        dept: str,
+        record_id: str,
+        token_hash: str,
+        token_enc: str = "",
+        is_demo_seeded: bool = False,
+    ) -> None:
+        with self._lock:
+            self._conn.execute(
+                """
+                INSERT INTO record_holder_tokens
+                    (origin, dept, record_id, token_hash, token_enc, is_demo_seeded)
+                VALUES (?, ?, ?, ?, ?, ?)
+                ON CONFLICT(origin, dept, record_id) DO UPDATE SET
+                    token_hash = excluded.token_hash,
+                    token_enc = excluded.token_enc,
+                    is_demo_seeded = excluded.is_demo_seeded
+                """,
+                (
+                    origin,
+                    dept,
+                    record_id,
+                    token_hash,
+                    token_enc,
+                    1 if is_demo_seeded else 0,
+                ),
+            )
+            self._conn.commit()
+
+    def get_holder_token_row(
+        self,
+        origin: str,
+        dept: str,
+        record_id: str,
+    ) -> Optional[Dict[str, Any]]:
+        with self._lock:
+            row = self._conn.execute(
+                """
+                SELECT * FROM record_holder_tokens
+                WHERE origin = ? AND dept = ? AND record_id = ?
+                """,
+                (origin, dept, record_id),
+            ).fetchone()
+            return dict(row) if row else None

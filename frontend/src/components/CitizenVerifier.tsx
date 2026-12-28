@@ -38,6 +38,7 @@ import {
 } from "lucide-react";
 import {
   createDisclosure,
+  getDemoHolderToken,
   getFriendlyErrorMessage,
   getRecordProof,
   getRecords,
@@ -165,7 +166,7 @@ const LOCAL_COPY: Record<
       "Cryptographic verification failed. This record may have been altered or forged.",
     checkLogged: "Recorded in Public Log",
     checkNotAltered: "Not Altered or Backdated",
-    checkZeroPii: "Zero Personal Info Leaked",
+    checkZeroPii: "Zero Personal Data in Public Log",
     btnProofTree: "View Proof Tree",
     btnOfflineQr: "Offline QR Check",
     btnHidePrivate: "Hide Private Fields",
@@ -338,6 +339,12 @@ export function CitizenVerifier({
   const [verifyResult, setVerifyResult] = useState<OnlineVerifyResponse | null>(null);
   const [loadingProof, setLoadingProof] = useState(false);
   const [proofError, setProofError] = useState<string | null>(null);
+
+  // Per-record citizen holder capability tokens (in-memory only for this tab session)
+  const [holderTokens, setHolderTokens] = useState<Record<string, string>>({});
+  const [holderTokenInput, setHolderTokenInput] = useState("");
+  const [unlockBusy, setUnlockBusy] = useState(false);
+  const [unlockError, setUnlockError] = useState<string | null>(null);
 
   // Progressive disclosure overlays
   const [proofDrawerOpen, setProofDrawerOpen] = useState(false);
@@ -519,6 +526,8 @@ export function CitizenVerifier({
     });
   }, [records, deptFilter, searchQuery]);
 
+  const activeHolderToken = activeKey ? holderTokens[activeKey] : undefined;
+
   useEffect(() => {
     if (!activeRecord) return;
     let cancelled = false;
@@ -529,11 +538,13 @@ export function CitizenVerifier({
           getRecordProof(activeRecord.record_id, {
             dept: activeRecord.dept,
             version: reqVersion,
+            holderToken: activeHolderToken,
           }),
           verifyOnline({
             record_id: activeRecord.record_id,
             dept: activeRecord.dept,
             version: reqVersion,
+            holder_token: activeHolderToken,
           }),
         ]);
         if (cancelled) return;
@@ -584,7 +595,7 @@ export function CitizenVerifier({
     return () => {
       cancelled = true;
     };
-  }, [activeRecord, activeVersion, buildCurrentBundle]);
+  }, [activeRecord, activeVersion, activeHolderToken, buildCurrentBundle]);
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
@@ -644,8 +655,65 @@ export function CitizenVerifier({
     if (nextKey === activeKey && activeVersion === null) return;
     setLoadingProof(true);
     setProofError(null);
+    setUnlockError(null);
+    setHolderTokenInput("");
     setActiveKey(nextKey);
     setActiveVersion(null);
+  };
+
+  const handleUnlockWithToken = async (rawToken: string) => {
+    if (!activeRecord) return;
+    const trimmed = rawToken.trim();
+    if (!trimmed) {
+      setUnlockError("Paste or scan the citizen's QR holder token first.");
+      return;
+    }
+    setUnlockBusy(true);
+    setUnlockError(null);
+    try {
+      const reqVersion = activeVersion ?? undefined;
+      const [proofRes, verifyRes] = await Promise.all([
+        getRecordProof(activeRecord.record_id, {
+          dept: activeRecord.dept,
+          version: reqVersion,
+          holderToken: trimmed,
+        }),
+        verifyOnline({
+          record_id: activeRecord.record_id,
+          dept: activeRecord.dept,
+          version: reqVersion,
+          holder_token: trimmed,
+        }),
+      ]);
+      if (!proofRes.pii_unlocked) {
+        setUnlockError("Invalid holder token for this record. Personal fields remain locked.");
+        return;
+      }
+      setHolderTokens((prev) => ({
+        ...prev,
+        [makeRecordKey(activeRecord.dept, activeRecord.record_id)]: trimmed,
+      }));
+      setProof(proofRes);
+      setVerifyResult(verifyRes);
+      setHolderTokenInput("");
+    } catch (err) {
+      setUnlockError(getFriendlyErrorMessage(err));
+    } finally {
+      setUnlockBusy(false);
+    }
+  };
+
+  const handleDemoUnlock = async () => {
+    if (!activeRecord) return;
+    setUnlockBusy(true);
+    setUnlockError(null);
+    try {
+      const res = await getDemoHolderToken(activeRecord.record_id, activeRecord.dept);
+      await handleUnlockWithToken(res.holder_token);
+    } catch (err) {
+      setUnlockError(getFriendlyErrorMessage(err));
+      setUnlockBusy(false);
+    }
   };
 
   const handleSelectVersion = (ver: number) => {
@@ -676,10 +744,14 @@ export function CitizenVerifier({
       if (target.id) {
         const match = records.find((r) => r.record_id === target.id);
         if (match) {
+          const k = makeRecordKey(match.dept, match.record_id);
+          if (target.h) {
+            setHolderTokens((prev) => ({ ...prev, [k]: target.h! }));
+          }
           setLoadingProof(true);
           setProofError(null);
           setDeptFilter("ALL");
-          setActiveKey(makeRecordKey(match.dept, match.record_id));
+          setActiveKey(k);
           setActiveVersion(target.v);
           return;
         }
@@ -688,6 +760,7 @@ export function CitizenVerifier({
         params.set("id", target.id);
         if (target.v) params.set("v", String(target.v));
         if (target.cp) params.set("cp", target.cp);
+        if (target.h) params.set("h", target.h);
         router.push(`/verify?${params.toString()}`);
         return;
       }
@@ -912,6 +985,7 @@ export function CitizenVerifier({
       const res = await createDisclosure(proof.record_id, revealKeys, {
         dept: proof.dept,
         version: proof.version,
+        holderToken: activeHolderToken,
       });
       setDisclosureRes(res);
       setActiveDisclosureBundle(res.bundle);
@@ -1307,6 +1381,90 @@ export function CitizenVerifier({
                           </p>
                         </div>
                       </div>
+                    ) : !proof.pii_unlocked ? (
+                      <div className="mt-5 space-y-3 rounded-2xl border border-[#0B2E22]/15 bg-[#FAF9F6] p-4 sm:p-5">
+                        <div className="flex items-start gap-3">
+                          <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-[#0B2E22] text-[#E1FF04]">
+                            <Lock className="h-5 w-5" />
+                          </div>
+                          <div>
+                            <h3 className="font-display text-sm font-extrabold text-[#0B2E22]">
+                              Citizen Privacy Lock Active — Public Proof Verified Without Exposing PII
+                            </h3>
+                            <p className="mt-1 text-xs leading-relaxed text-[#0B2E22]/70">
+                              Zero personal data in the public log; encrypted vault fields require the citizen&apos;s QR holder token or issuing officer.
+                            </p>
+                          </div>
+                        </div>
+
+                        <div className="flex flex-col gap-2 sm:flex-row">
+                          <input
+                            type="text"
+                            value={holderTokenInput}
+                            onChange={(e) => setHolderTokenInput(e.target.value)}
+                            placeholder="Paste citizen QR holder token (h=…)"
+                            aria-label="Citizen QR holder token"
+                            className="flex-1 rounded-full border border-[#0B2E22]/15 bg-white px-4 py-2 font-mono text-xs font-semibold text-[#0B2E22] placeholder:text-[#0B2E22]/40 focus:border-[#0B2E22] focus:outline-none"
+                          />
+                          <button
+                            type="button"
+                            disabled={unlockBusy || !holderTokenInput.trim()}
+                            onClick={() => void handleUnlockWithToken(holderTokenInput)}
+                            className="inline-flex cursor-pointer items-center justify-center gap-1.5 rounded-full bg-[#0B2E22] px-4 py-2 text-xs font-extrabold text-[#E1FF04] transition hover:bg-[#144333] disabled:opacity-50"
+                          >
+                            {unlockBusy ? (
+                              <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                            ) : (
+                              <Lock className="h-3.5 w-3.5" />
+                            )}
+                            Unlock Fields
+                          </button>
+                        </div>
+
+                        {proof.is_demo_seeded && (
+                          <div className="flex flex-wrap items-center gap-2 pt-0.5">
+                            <button
+                              type="button"
+                              disabled={unlockBusy}
+                              onClick={() => void handleDemoUnlock()}
+                              className="inline-flex cursor-pointer items-center gap-1.5 rounded-full bg-[#E1FF04] px-3.5 py-1.5 text-xs font-extrabold text-[#0B2E22] transition hover:bg-[#0B2E22] hover:text-[#E1FF04] disabled:opacity-50"
+                            >
+                              {unlockBusy ? (
+                                <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                              ) : (
+                                <QrCode className="h-3.5 w-3.5" />
+                              )}
+                              Simulate Citizen Presenting QR Token (Demo)
+                            </button>
+                            <span className="text-[10.5px] font-medium text-[#0B2E22]/55">
+                              Synthetic seeded records only
+                            </span>
+                          </div>
+                        )}
+
+                        {unlockError && (
+                          <p className="text-xs font-bold text-[#B42318]">{unlockError}</p>
+                        )}
+
+                        {proof.field_hashes && Object.keys(proof.field_hashes).length > 0 && (
+                          <div className="border-t border-[#0B2E22]/8 pt-3">
+                            <p className="font-mono text-[10px] font-bold uppercase tracking-wider text-[#0B2E22]/55">
+                              Public Salted Field Commitments ({Object.keys(proof.field_hashes).length} hashed, 0 bytes plaintext)
+                            </p>
+                            <div className="mt-2 flex flex-wrap gap-1.5">
+                              {Object.entries(proof.field_hashes).map(([k, h]) => (
+                                <span
+                                  key={k}
+                                  title={h}
+                                  className="rounded-full border border-[#0B2E22]/10 bg-white px-2.5 py-0.5 font-mono text-[10px] font-semibold text-[#0B2E22]/75"
+                                >
+                                  {formatFieldLabel(k)}: {h.slice(0, 8)}…
+                                </span>
+                              ))}
+                            </div>
+                          </div>
+                        )}
+                      </div>
                     ) : proof.fields && Object.keys(proof.fields).length > 0 ? (
                       <dl className="mt-5 grid grid-cols-1 gap-3 sm:grid-cols-2">
                         {Object.entries(proof.fields)
@@ -1643,6 +1801,7 @@ export function CitizenVerifier({
                             recordId: proof.record_id,
                             version: proof.version,
                             checkpointPayload: proof.checkpoint.qr_payload,
+                            holderToken: activeHolderToken,
                           })}
                           size={150}
                           level="L"
@@ -1656,6 +1815,7 @@ export function CitizenVerifier({
                           recordId: proof.record_id,
                           version: proof.version,
                           checkpointPayload: proof.checkpoint.qr_payload,
+                          holderToken: activeHolderToken,
                         })}
                         target="_blank"
                         rel="noreferrer"
@@ -1855,6 +2015,27 @@ export function CitizenVerifier({
                     <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-amber-700" />
                     <span>{t("disclosure.shreddedWarn")}</span>
                   </div>
+                ) : !proof.pii_unlocked ? (
+                  <div className="space-y-3 rounded-2xl border border-[#0B2E22]/15 bg-white p-4 text-xs text-[#0B2E22]/75">
+                    <div className="flex items-center gap-2 font-extrabold text-[#0B2E22]">
+                      <Lock className="h-4 w-4" />
+                      Holder Token Required for Selective Disclosure
+                    </div>
+                    <p>
+                      Zero personal data in the public log; encrypted vault fields require the citizen&apos;s QR holder token or issuing officer before generating a selective disclosure bundle.
+                    </p>
+                    {proof.is_demo_seeded && (
+                      <button
+                        type="button"
+                        disabled={unlockBusy}
+                        onClick={() => void handleDemoUnlock()}
+                        className="inline-flex cursor-pointer items-center gap-1.5 rounded-full bg-[#E1FF04] px-3.5 py-2 text-xs font-extrabold text-[#0B2E22] hover:bg-[#0B2E22] hover:text-[#E1FF04] disabled:opacity-50"
+                      >
+                        <QrCode className="h-3.5 w-3.5" />
+                        Simulate Citizen Presenting QR Token (Demo)
+                      </button>
+                    )}
+                  </div>
                 ) : !proof.fields || Object.keys(proof.fields).length === 0 ? (
                   <p className="text-xs text-[#0B2E22]/60">{c.noFieldsToDisclose}</p>
                 ) : (
@@ -2024,6 +2205,7 @@ export function CitizenVerifier({
         onClose={() => setPrintModalOpen(false)}
         proof={proof}
         verdictTone={verdict?.tone ?? "emerald"}
+        holderToken={activeHolderToken}
       />
 
       <CameraQrScanner

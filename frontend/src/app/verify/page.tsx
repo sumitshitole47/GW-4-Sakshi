@@ -17,6 +17,7 @@ import {
   Loader2,
   Lock,
   Printer,
+  QrCode,
   Search,
   ShieldAlert,
   ShieldCheck,
@@ -25,6 +26,7 @@ import {
   XCircle,
 } from "lucide-react";
 import {
+  getDemoHolderToken,
   getFriendlyErrorMessage,
   getKeys,
   getRecordProof,
@@ -104,6 +106,7 @@ function VerifyPageContent() {
   const paramId = searchParams.get("id")?.trim() || "";
   const paramV = searchParams.get("v")?.trim() || "";
   const paramCp = searchParams.get("cp")?.trim() || "";
+  const paramH = searchParams.get("h")?.trim() || "";
 
   const parsedVersion = useMemo(() => {
     if (!paramV) return undefined;
@@ -114,6 +117,10 @@ function VerifyPageContent() {
   const hasQuery = Boolean(paramId || paramCp);
 
   const [manualId, setManualId] = useState(paramId);
+  const [holderTokenInput, setHolderTokenInput] = useState("");
+  const [activeHolderToken, setActiveHolderToken] = useState(paramH);
+  const [unlockBusy, setUnlockBusy] = useState(false);
+  const [unlockError, setUnlockError] = useState<string | null>(null);
   const [scannerOpen, setScannerOpen] = useState(false);
   const [receiptOpen, setReceiptOpen] = useState(false);
   const [printOpen, setPrintOpen] = useState(false);
@@ -243,12 +250,18 @@ function VerifyPageContent() {
             verifyOnline({
               record_id: paramId,
               version: parsedVersion,
+              holder_token: paramH || undefined,
             }),
-            getRecordProof(paramId, { version: parsedVersion }),
+            getRecordProof(paramId, {
+              version: parsedVersion,
+              holderToken: paramH || undefined,
+            }),
           ]);
           if (cancelled) return;
           setVerifyRes(vRes);
           setProof(pRes);
+          setActiveHolderToken(paramH || "");
+          setUnlockError(null);
           setCheckedAt(new Date());
 
           // Warm offline trust cache
@@ -281,7 +294,7 @@ function VerifyPageContent() {
     return () => {
       cancelled = true;
     };
-  }, [hasQuery, lookupLogKey, paramCp, paramId, parsedVersion, t]);
+  }, [hasQuery, lookupLogKey, paramCp, paramH, paramId, parsedVersion, t]);
 
   const verdict = useMemo(() => {
     if (verifyRes && proof) {
@@ -347,6 +360,7 @@ function VerifyPageContent() {
       if (target.id) nextParams.set("id", target.id);
       if (target.v) nextParams.set("v", String(target.v));
       if (target.cp) nextParams.set("cp", target.cp);
+      if (target.h) nextParams.set("h", target.h);
       const qs = nextParams.toString();
       if (qs) {
         router.push(`/verify?${qs}`);
@@ -355,12 +369,62 @@ function VerifyPageContent() {
     [router]
   );
 
+  const handleUnlockWithToken = async (rawToken: string) => {
+    if (!paramId) return;
+    const trimmed = rawToken.trim();
+    if (!trimmed) {
+      setUnlockError("Paste or scan the citizen's QR holder token first.");
+      return;
+    }
+    setUnlockBusy(true);
+    setUnlockError(null);
+    try {
+      const [vRes, pRes] = await Promise.all([
+        verifyOnline({
+          record_id: paramId,
+          version: parsedVersion,
+          holder_token: trimmed,
+        }),
+        getRecordProof(paramId, {
+          version: parsedVersion,
+          holderToken: trimmed,
+        }),
+      ]);
+      if (!pRes.pii_unlocked) {
+        setUnlockError("Invalid holder token for this record. Personal fields remain locked.");
+        return;
+      }
+      setVerifyRes(vRes);
+      setProof(pRes);
+      setActiveHolderToken(trimmed);
+      setHolderTokenInput("");
+    } catch (err) {
+      setUnlockError(getFriendlyErrorMessage(err));
+    } finally {
+      setUnlockBusy(false);
+    }
+  };
+
+  const handleDemoUnlock = async () => {
+    if (!paramId) return;
+    setUnlockBusy(true);
+    setUnlockError(null);
+    try {
+      const res = await getDemoHolderToken(paramId, proof?.dept);
+      await handleUnlockWithToken(res.holder_token);
+    } catch (err) {
+      setUnlockError(getFriendlyErrorMessage(err));
+      setUnlockBusy(false);
+    }
+  };
+
   const shareUrl = useMemo(() => {
     if (proof) {
       return buildVerifyQrUrl({
         recordId: proof.record_id,
         version: proof.version,
         checkpointPayload: proof.checkpoint.qr_payload,
+        holderToken: activeHolderToken || undefined,
       });
     }
     if (paramId || paramCp) {
@@ -368,10 +432,11 @@ function VerifyPageContent() {
         recordId: paramId || undefined,
         version: parsedVersion,
         checkpointPayload: paramCp || undefined,
+        holderToken: activeHolderToken || paramH || undefined,
       });
     }
     return "";
-  }, [paramCp, paramId, parsedVersion, proof]);
+  }, [activeHolderToken, paramCp, paramH, paramId, parsedVersion, proof]);
 
   const handleCopyLink = async () => {
     if (!shareUrl) return;
@@ -690,6 +755,85 @@ function VerifyPageContent() {
                           </p>
                         </div>
                       </div>
+                    ) : !proof.pii_unlocked ? (
+                      <div className="space-y-3 rounded-2xl border border-[#0B2E22]/15 bg-[#FAF9F6] p-4">
+                        <div className="flex items-start gap-3">
+                          <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-[#0B2E22] text-[#E1FF04]">
+                            <Lock className="h-4.5 w-4.5" />
+                          </div>
+                          <div>
+                            <p className="font-display text-sm font-extrabold text-[#0B2E22]">
+                              Citizen Privacy Lock Active — Public Proof Verified Without Exposing PII
+                            </p>
+                            <p className="mt-1 text-xs leading-relaxed text-[#0B2E22]/70">
+                              Zero personal data in the public log; encrypted vault fields require the citizen&apos;s QR holder token or issuing officer.
+                            </p>
+                          </div>
+                        </div>
+
+                        <div className="flex flex-col gap-2 sm:flex-row">
+                          <input
+                            type="text"
+                            value={holderTokenInput}
+                            onChange={(e) => setHolderTokenInput(e.target.value)}
+                            placeholder="Paste citizen QR holder token (h=…)"
+                            aria-label="Citizen QR holder token"
+                            className="flex-1 rounded-full border border-[#0B2E22]/15 bg-white px-4 py-2 font-mono text-xs font-semibold text-[#0B2E22] placeholder:text-[#0B2E22]/40 focus:border-[#0B2E22] focus:outline-none"
+                          />
+                          <button
+                            type="button"
+                            disabled={unlockBusy || !holderTokenInput.trim()}
+                            onClick={() => void handleUnlockWithToken(holderTokenInput)}
+                            className="inline-flex cursor-pointer items-center justify-center gap-1.5 rounded-full bg-[#0B2E22] px-4 py-2 text-xs font-extrabold text-[#E1FF04] transition hover:bg-[#144333] disabled:opacity-50"
+                          >
+                            {unlockBusy ? (
+                              <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                            ) : (
+                              <Lock className="h-3.5 w-3.5" />
+                            )}
+                            Unlock Fields
+                          </button>
+                        </div>
+
+                        {proof.is_demo_seeded && (
+                          <button
+                            type="button"
+                            disabled={unlockBusy}
+                            onClick={() => void handleDemoUnlock()}
+                            className="inline-flex cursor-pointer items-center gap-1.5 rounded-full bg-[#E1FF04] px-3.5 py-1.5 text-xs font-extrabold text-[#0B2E22] transition hover:bg-[#0B2E22] hover:text-[#E1FF04] disabled:opacity-50"
+                          >
+                            {unlockBusy ? (
+                              <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                            ) : (
+                              <QrCode className="h-3.5 w-3.5" />
+                            )}
+                            Simulate Citizen Presenting QR Token (Demo)
+                          </button>
+                        )}
+
+                        {unlockError && (
+                          <p className="text-xs font-bold text-[#B42318]">{unlockError}</p>
+                        )}
+
+                        {proof.field_hashes && Object.keys(proof.field_hashes).length > 0 && (
+                          <div className="border-t border-[#0B2E22]/8 pt-3">
+                            <p className="font-mono text-[10px] font-bold uppercase tracking-wider text-[#0B2E22]/55">
+                              Public Salted Field Commitments ({Object.keys(proof.field_hashes).length} hashed, 0 bytes plaintext)
+                            </p>
+                            <div className="mt-2 flex flex-wrap gap-1.5">
+                              {Object.entries(proof.field_hashes).map(([k, h]) => (
+                                <span
+                                  key={k}
+                                  title={h}
+                                  className="rounded-full border border-[#0B2E22]/10 bg-white px-2.5 py-0.5 font-mono text-[10px] font-semibold text-[#0B2E22]/75"
+                                >
+                                  {formatFieldLabel(k)}: {h.slice(0, 8)}…
+                                </span>
+                              ))}
+                            </div>
+                          </div>
+                        )}
+                      </div>
                     ) : proof.fields && Object.keys(proof.fields).length > 0 ? (
                       <dl className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
                         {Object.entries(proof.fields)
@@ -870,6 +1014,7 @@ function VerifyPageContent() {
         onClose={() => setPrintOpen(false)}
         proof={proof}
         verdictTone={verdict?.tone ?? "emerald"}
+        holderToken={activeHolderToken || undefined}
       />
     </div>
   );

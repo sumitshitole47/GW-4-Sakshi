@@ -111,9 +111,23 @@ def test_2_issue_proof_and_online_verify_smt_latest(client_and_db: tuple[TestCli
     assert issued["status"] == "ISSUED"
     assert issued["monitor"]["ok"] is True
 
-    # Fetch proof via both path-param and query-param alias
-    proof_path = client.get("/api/records/7-12/TEST/2026/9001/proof")
-    proof_query = client.get("/api/record/proof", params={"record_id": "7-12/TEST/2026/9001", "dept": "REV-LAND"})
+    # Fetch proof anonymously: PII must be locked (fields=None, pii_unlocked=False)
+    proof_anon = client.get("/api/records/7-12/TEST/2026/9001/proof")
+    assert proof_anon.status_code == 200
+    anon_json = proof_anon.json()
+    assert anon_json["pii_unlocked"] is False
+    assert anon_json["fields"] is None
+    assert "Neha Patil" not in proof_anon.text
+
+    # Fetch proof via both path-param and query-param alias using holder_token
+    holder_token = issued["holder_token"]
+    assert holder_token and len(holder_token) >= 16
+    proof_path = client.get("/api/records/7-12/TEST/2026/9001/proof", params={"h": holder_token})
+    proof_query = client.get(
+        "/api/record/proof",
+        params={"record_id": "7-12/TEST/2026/9001", "dept": "REV-LAND"},
+        headers={"X-Holder-Token": holder_token},
+    )
     assert proof_path.status_code == 200
     assert proof_query.status_code == 200
 
@@ -122,6 +136,7 @@ def test_2_issue_proof_and_online_verify_smt_latest(client_and_db: tuple[TestCli
     assert proof["smt"]["is_latest_version"] is True
     assert proof["smt"]["is_not_revoked"] is True
     assert proof["trace_inclusion_path"] is not None
+    assert proof["pii_unlocked"] is True
     assert proof["fields"]["owner_name"] == "Neha Patil (Synthetic)"
 
     # Online verify passes
@@ -192,9 +207,21 @@ def test_4_selective_disclosure_reveals_chosen_and_rejects_tamper(client_and_db:
     client, _ = client_and_db
 
     rid = "7-12/PUNE/2026/0042"
-    disc_resp = client.post(
+    # Anonymous selective disclosure must be rejected
+    unauth_disc = client.post(
         f"/api/records/{rid}/disclosure",
         json={"reveal_keys": ["survey_number", "village"]},
+    )
+    assert unauth_disc.status_code == 403
+
+    # Fetch synthetic demo holder token for seeded record
+    demo_tok_resp = client.get(f"/api/records/{rid}/demo-holder-token")
+    assert demo_tok_resp.status_code == 200
+    holder_token = demo_tok_resp.json()["holder_token"]
+
+    disc_resp = client.post(
+        f"/api/records/{rid}/disclosure",
+        json={"reveal_keys": ["survey_number", "village"], "holder_token": holder_token},
     )
     assert disc_resp.status_code == 200
     disc = disc_resp.json()
@@ -622,17 +649,25 @@ def test_geo_evidence_hash_lock_validation_zero_pii_and_shred(
     finally:
         conn.close()
 
-    # GET & POST /api/verify/online + proof return matching geo_evidence
-    online_get = client.get("/api/verify/online", params={"record_id": rid})
+    # GET & POST /api/verify/online + proof return matching geo_evidence ONLY with holder_token
+    holder_token = issue.json()["holder_token"]
+    online_anon = client.get("/api/verify/online", params={"record_id": rid})
+    assert online_anon.status_code == 200
+    assert online_anon.json()["pii_unlocked"] is False
+    assert online_anon.json()["geo_evidence"]["image_data_url"] is None
+    assert online_anon.json()["geo_evidence"]["sha256_hex"] == valid_sha256
+
+    online_get = client.get("/api/verify/online", params={"record_id": rid, "h": holder_token})
     assert online_get.status_code == 200
+    assert online_get.json()["pii_unlocked"] is True
     assert online_get.json()["geo_evidence"]["sha256_hex"] == valid_sha256
     assert online_get.json()["geo_evidence"]["image_data_url"] == data_url
 
-    online_post = client.post("/api/verify/online", json={"record_id": rid})
+    online_post = client.post("/api/verify/online", json={"record_id": rid, "h": holder_token})
     assert online_post.status_code == 200
     assert online_post.json()["geo_evidence"]["location_label"] == "Haveli Taluka, Pune"
 
-    proof_before = client.get(f"/api/records/{rid}/proof").json()
+    proof_before = client.get(f"/api/records/{rid}/proof", params={"h": holder_token}).json()
     assert proof_before["fields"]["evidence_photo_sha256"] == valid_sha256
     assert "18.520400,73.856700" in proof_before["fields"]["evidence_geo"]
 

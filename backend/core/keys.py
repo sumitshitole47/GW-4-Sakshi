@@ -17,6 +17,8 @@ from cryptography.hazmat.primitives.asymmetric.ed25519 import (
 )
 from cryptography.hazmat.primitives.serialization import (
     Encoding,
+    NoEncryption,
+    PrivateFormat,
     PublicFormat,
 )
 
@@ -27,6 +29,14 @@ def pub_to_hex(pub: Ed25519PublicKey) -> str:
 
 def pub_from_hex(hex_str: str) -> Ed25519PublicKey:
     return Ed25519PublicKey.from_public_bytes(bytes.fromhex(hex_str))
+
+
+def priv_to_bytes(priv: Ed25519PrivateKey) -> bytes:
+    return priv.private_bytes(Encoding.Raw, PrivateFormat.Raw, NoEncryption())
+
+
+def priv_from_bytes(raw: bytes) -> Ed25519PrivateKey:
+    return Ed25519PrivateKey.from_private_bytes(raw)
 
 
 def deterministic_ed25519(seed_text: str) -> Ed25519PrivateKey:
@@ -80,6 +90,33 @@ class KeyRegistry:
         self._records[(entity, key_id)] = rec
         self._private_keys[(entity, key_id)] = private_key
         if make_active:
+            self._active_key_id[entity] = key_id
+        return rec
+
+    def restore_key(
+        self,
+        entity: str,
+        key_id: str,
+        private_key: Ed25519PrivateKey,
+        created_at: int,
+        revoked_at: Optional[int] = None,
+        revocation_reason: str = "",
+        is_active: bool = True,
+    ) -> KeyRecord:
+        """Restore a persisted key record from SQLite without mutating sibling keys."""
+        pub_hex = pub_to_hex(private_key.public_key())
+        rec = KeyRecord(
+            entity=entity,
+            key_id=key_id,
+            public_key_hex=pub_hex,
+            created_at=created_at,
+            revoked_at=revoked_at,
+            revocation_reason=revocation_reason,
+            is_active=bool(is_active),
+        )
+        self._records[(entity, key_id)] = rec
+        self._private_keys[(entity, key_id)] = private_key
+        if is_active:
             self._active_key_id[entity] = key_id
         return rec
 

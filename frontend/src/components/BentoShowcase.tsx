@@ -275,7 +275,7 @@ export function BentoShowcase({
     setHackError(null);
     try {
       const targetId = peekRecords[0]?.record_id;
-      const res = await runRedTeamAttack("modify_content", targetId);
+      const res = await runRedTeamAttack("split_view_fork", targetId);
       setHackState(res);
       onHealthChanged();
       await loadLiveData();
@@ -290,13 +290,21 @@ export function BentoShowcase({
     setHackBusy(true);
     setHackError(null);
     try {
-      await restoreRedTeamState();
+      const dbAlertActive =
+        health !== null && (health.monitor_status === "ALERT" || health.monitor_alerts > 0);
+      if (dbAlertActive) {
+        await restoreRedTeamState();
+      }
       setHackState(null);
       setQuickResults({});
       onHealthChanged();
       await loadLiveData();
     } catch (err) {
-      setHackError(err instanceof Error ? err.message : "Restore failed");
+      setHackError(
+        err instanceof Error
+          ? err.message
+          : "Chief Admin sign-in required in Attack Lab to restore the database."
+      );
     } finally {
       setHackBusy(false);
     }
@@ -392,7 +400,7 @@ export function BentoShowcase({
             </span>
             <span className="inline-flex items-center gap-1.5">
               <EyeOff className="h-3.5 w-3.5 text-[#0B2E22]" />
-              0 Bytes PII on Log
+              0B PII in Public Log
             </span>
           </div>
         </motion.div>

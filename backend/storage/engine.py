@@ -8,6 +8,7 @@ from __future__ import annotations
 import base64
 import binascii
 import hashlib
+import hmac
 import json
 import math
 import os
@@ -17,6 +18,8 @@ import time
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
+from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+
 from core.checkpoints import (
     Checkpoint,
     gossip_compare,
@@ -24,7 +27,7 @@ from core.checkpoints import (
     verify_checkpoint,
 )
 from core.federation import anchor_checkpoint_into_peer_log, verify_cross_anchor
-from core.keys import KeyRegistry
+from core.keys import KeyRegistry, priv_from_bytes, priv_to_bytes
 from core.merkle import MerkleLog, leaf_hash, verify_inclusion
 from core.monitor import Monitor
 from core.records import (
@@ -269,7 +272,7 @@ class SakshiEngine:
         }
         self._fork_checkpoints: List[Dict[str, Any]] = []
 
-        self._register_default_keys()
+        self._load_or_init_keys()
         self._init_monitors()
 
         mh_rows = self.db.get_log_entries(MH_ORIGIN)
@@ -279,6 +282,144 @@ class SakshiEngine:
                 seed_initial_data(self)
         else:
             self._rebuild_in_memory_from_db()
+
+    # ------------------------------------------------- secret wrapping utils
+    def _wrap_key(self, purpose: str) -> bytes:
+        return hashlib.sha256(f"{self._key_seed}:{purpose}".encode("utf-8")).digest()
+
+    def _encrypt_secret_bytes(self, plaintext: bytes, purpose: str) -> str:
+        key = self._wrap_key(purpose)
+        nonce = os.urandom(12)
+        ct = AESGCM(key).encrypt(nonce, plaintext, None)
+        return f"{nonce.hex()}:{ct.hex()}"
+
+    def _decrypt_secret_bytes(self, blob: str, purpose: str) -> bytes:
+        nonce_hex, _, ct_hex = blob.partition(":")
+        if not nonce_hex or not ct_hex:
+            raise ValueError(f"Malformed encrypted secret blob for {purpose}")
+        key = self._wrap_key(purpose)
+        return AESGCM(key).decrypt(bytes.fromhex(nonce_hex), bytes.fromhex(ct_hex), None)
+
+    def _persist_key_record(self, entity: str, key_id: str) -> None:
+        rec = self.key_registry.get_key_record(entity, key_id)
+        if rec is None:
+            return
+        priv = self.key_registry.get_private_key(entity, key_id)
+        enc_seed = self._encrypt_secret_bytes(priv_to_bytes(priv), "signing-keys-wrap-v1")
+        self.db.upsert_signing_key(
+            entity=rec.entity,
+            key_id=rec.key_id,
+            seed_material=enc_seed,
+            public_key_hex=rec.public_key_hex,
+            created_at=rec.created_at,
+            revoked_at=rec.revoked_at,
+            revocation_reason=rec.revocation_reason,
+            is_active=rec.is_active,
+        )
+
+    def _load_or_init_keys(self) -> None:
+        persisted = self.db.get_signing_keys()
+        if not persisted:
+            self._register_default_keys()
+            return
+        self.key_registry = KeyRegistry()
+        for row in persisted:
+            raw_priv = self._decrypt_secret_bytes(row["seed_material"], "signing-keys-wrap-v1")
+            priv = priv_from_bytes(raw_priv)
+            self.key_registry.restore_key(
+                entity=row["entity"],
+                key_id=row["key_id"],
+                private_key=priv,
+                created_at=int(row["created_at"]),
+                revoked_at=int(row["revoked_at"]) if row["revoked_at"] is not None else None,
+                revocation_reason=str(row["revocation_reason"] or ""),
+                is_active=bool(row["is_active"]),
+            )
+
+    @staticmethod
+    def _hash_holder_token(token: str) -> str:
+        return hashlib.sha256(token.encode("utf-8")).hexdigest()
+
+    def _derive_demo_holder_token(self, origin: str, dept: str, record_id: str) -> str:
+        digest = hmac.new(
+            self._key_seed.encode("utf-8"),
+            f"demo-holder-v1:{origin}:{dept}:{record_id}".encode("utf-8"),
+            hashlib.sha256,
+        ).digest()[:16]
+        return base64.urlsafe_b64encode(digest).rstrip(b"=").decode("ascii")
+
+    def _ensure_holder_token(
+        self,
+        origin: str,
+        dept: str,
+        record_id: str,
+        is_demo_seeded: bool = False,
+    ) -> str:
+        existing = self.db.get_holder_token_row(origin, dept, record_id)
+        if existing is not None and existing.get("token_enc"):
+            try:
+                return self._decrypt_secret_bytes(
+                    existing["token_enc"], "holder-token-wrap-v1"
+                ).decode("utf-8")
+            except Exception:
+                pass
+        if is_demo_seeded:
+            token = self._derive_demo_holder_token(origin, dept, record_id)
+        else:
+            token = secrets.token_urlsafe(16)
+        token_hash = self._hash_holder_token(token)
+        token_enc = self._encrypt_secret_bytes(token.encode("utf-8"), "holder-token-wrap-v1")
+        self.db.upsert_holder_token(
+            origin=origin,
+            dept=dept,
+            record_id=record_id,
+            token_hash=token_hash,
+            token_enc=token_enc,
+            is_demo_seeded=is_demo_seeded,
+        )
+        return token
+
+    def _is_holder_token_valid(
+        self,
+        origin: str,
+        dept: str,
+        record_id: str,
+        holder_token: Optional[str],
+    ) -> bool:
+        if not holder_token or not holder_token.strip():
+            return False
+        row = self.db.get_holder_token_row(origin, dept, record_id)
+        if row is None or not row.get("token_hash"):
+            return False
+        candidate_hash = self._hash_holder_token(holder_token.strip())
+        return hmac.compare_digest(candidate_hash, str(row["token_hash"]))
+
+    def _is_record_demo_seeded(self, origin: str, dept: str, record_id: str) -> bool:
+        row = self.db.get_holder_token_row(origin, dept, record_id)
+        return bool(row and row.get("is_demo_seeded"))
+
+    def get_demo_holder_token(
+        self,
+        record_id: str,
+        dept: Optional[str] = None,
+    ) -> Dict[str, Any]:
+        with self._lock:
+            origin, resolved_dept = self.resolve_record_location(record_id, dept)
+            row = self.db.get_holder_token_row(origin, resolved_dept, record_id)
+            if row is None or not row.get("is_demo_seeded"):
+                raise KeyError(
+                    f"Demo holder token is unavailable for non-seeded record '{record_id}'."
+                )
+            token = self._decrypt_secret_bytes(
+                row["token_enc"], "holder-token-wrap-v1"
+            ).decode("utf-8")
+            return {
+                "origin": origin,
+                "dept": resolved_dept,
+                "record_id": record_id,
+                "holder_token": token,
+                "is_demo_seeded": True,
+            }
 
     # ------------------------------------------------------------- bootstrap
     def _next_ts(self, explicit_ts: Optional[int] = None) -> int:
@@ -292,7 +433,7 @@ class SakshiEngine:
         return ts
 
     def _register_default_keys(self) -> None:
-        """Register deterministic demo Ed25519 keys for Log Operators and Departments."""
+        """Register deterministic demo Ed25519 keys for Log Operators and Departments and persist them."""
         self.key_registry = KeyRegistry()
         key_created_at = int(time.time()) - 86400 * 90  # 90 days ago
 
@@ -327,6 +468,9 @@ class SakshiEngine:
                 created_at=key_created_at,
                 seed=f"{self._key_seed}:issuer-{slug}-key-1",
             )
+
+        for k in self.key_registry.list_public_keys():
+            self._persist_key_record(k["entity"], k["key_id"])
 
     def _init_monitors(self) -> None:
         self.monitors = {
@@ -477,6 +621,7 @@ class SakshiEngine:
         version: int,
         vault_data: Optional[Dict[str, Any]],
         is_shredded: bool,
+        pii_allowed: bool = True,
     ) -> Optional[Dict[str, Any]]:
         meta_raw = self.db.get_geo_meta(origin, dept, record_id, version)
         if not meta_raw:
@@ -487,12 +632,21 @@ class SakshiEngine:
                 **meta,
                 "image_data_url": None,
                 "shredded": True,
+                "locked": False,
+            }
+        if not pii_allowed:
+            return {
+                **meta,
+                "image_data_url": None,
+                "shredded": False,
+                "locked": True,
             }
         image_data_url = vault_data.get("geo_photo_data_url")
         return {
             **meta,
             "image_data_url": image_data_url if isinstance(image_data_url, str) else None,
             "shredded": not isinstance(image_data_url, str),
+            "locked": False,
         }
 
     # --------------------------------------------------------------- health
@@ -533,6 +687,11 @@ class SakshiEngine:
         reason: str = "Scheduled key rotation",
     ) -> Dict[str, Any]:
         with self._lock:
+            old_kid: Optional[str] = None
+            try:
+                old_kid, _ = self.key_registry.get_active_signing_key(dept)
+            except KeyError:
+                old_kid = None
             rotated_at = self._next_ts()
             rec = self.key_registry.rotate_key(
                 entity=dept,
@@ -541,6 +700,9 @@ class SakshiEngine:
                 revoke_old=revoke_old,
                 reason=reason,
             )
+            if old_kid is not None:
+                self._persist_key_record(dept, old_kid)
+            self._persist_key_record(dept, rec.key_id)
             return {
                 "status": "rotated",
                 "entity": dept,
@@ -559,6 +721,7 @@ class SakshiEngine:
                 revoked_at=revoked_at,
                 reason=reason,
             )
+            self._persist_key_record(dept, rec.key_id)
             return {
                 "status": "revoked",
                 "entity": dept,
@@ -588,6 +751,7 @@ class SakshiEngine:
                 _, is_shredded = self._vault_plaintext(d, rid, latest["version"])
                 meta_raw = self.db.get_issuer_meta(origin, d, rid, latest["version"])
                 issuer_authority = json.loads(meta_raw) if meta_raw else None
+                has_geo_evidence = self.db.get_geo_meta(origin, d, rid, latest["version"]) is not None
                 records_out.append({
                     "origin": origin,
                     "dept": d,
@@ -600,6 +764,8 @@ class SakshiEngine:
                     "issuer_kid": entry_obj.get("kid", ""),
                     "issued_at": latest["issued_at"],
                     "is_shredded": is_shredded,
+                    "has_geo_evidence": has_geo_evidence,
+                    "is_demo_seeded": self._is_record_demo_seeded(origin, d, rid),
                     "issuer_authority": issuer_authority,
                     "history": [
                         {
@@ -623,6 +789,7 @@ class SakshiEngine:
         issued_at: Optional[int] = None,
         issuer_authority: Optional[Dict[str, Any]] = None,
         geo_evidence: Optional[Dict[str, Any]] = None,
+        is_demo_seeded: bool = False,
     ) -> Dict[str, Any]:
         with self._lock:
             origin = _dept_to_origin(dept)
@@ -639,6 +806,7 @@ class SakshiEngine:
                 issued_at=issued_at,
                 issuer_authority=issuer_authority,
                 geo_evidence=geo_evidence,
+                is_demo_seeded=is_demo_seeded,
             )
 
     def correct_record(
@@ -707,6 +875,7 @@ class SakshiEngine:
         issued_at: Optional[int] = None,
         issuer_authority: Optional[Dict[str, Any]] = None,
         geo_evidence: Optional[Dict[str, Any]] = None,
+        is_demo_seeded: bool = False,
     ) -> Dict[str, Any]:
         str_fields = {str(k): str(v) for k, v in fields.items()}
         if not str_fields:
@@ -806,6 +975,16 @@ class SakshiEngine:
         # Sign & store new Checkpoint
         cp = self._sign_and_persist_checkpoint(origin, ts=ts)
 
+        # Ensure a per-record holder capability token exists (returned ONLY to issuing officer)
+        holder_token: Optional[str] = None
+        if status in ("ISSUED", "CORRECTED"):
+            holder_token = self._ensure_holder_token(
+                origin=origin,
+                dept=dept,
+                record_id=record_id,
+                is_demo_seeded=is_demo_seeded,
+            )
+
         # Independent Monitor audit
         audit_result = self._audit_origin_internal(origin)
 
@@ -822,6 +1001,7 @@ class SakshiEngine:
             "issued_at": ts,
             "issuer_authority": stored_authority,
             "geo_evidence": geo_evidence_out,
+            "holder_token": holder_token,
             "entry": json.loads(entry_json),
             "checkpoint": cp.to_dict(),
             "smt_root_hex": self.smts[origin].root().hex(),
@@ -834,6 +1014,8 @@ class SakshiEngine:
         record_id: str,
         dept: Optional[str] = None,
         version: Optional[int] = None,
+        holder_token: Optional[str] = None,
+        pii_authorized: bool = False,
     ) -> Dict[str, Any]:
         with self._lock:
             origin, resolved_dept = self.resolve_record_location(record_id, dept)
@@ -850,7 +1032,6 @@ class SakshiEngine:
             cp = self._get_latest_cp(origin)
             log = self.logs[origin]
             leaf_idx = target["leaf_index"]
-            entry_bytes = target["entry_json"].encode("utf-8")
             entry_obj = json.loads(target["entry_json"])
 
             inclusion_proof = [p.hex() for p in log.inclusion_proof(leaf_idx, cp.size)] if leaf_idx < cp.size else []
@@ -867,10 +1048,28 @@ class SakshiEngine:
             log_rec = self.key_registry.get_key_record(f"LOG:{origin}", cp.key_id)
 
             vault_data, is_shredded = self._vault_plaintext(resolved_dept, record_id, target["version"])
+            token_ok = self._is_holder_token_valid(origin, resolved_dept, record_id, holder_token)
+            pii_allowed = bool(pii_authorized or token_ok)
+            is_demo_seeded = self._is_record_demo_seeded(origin, resolved_dept, record_id)
+
+            field_hashes: Dict[str, str] = {}
+            if vault_data and isinstance(vault_data.get("fields"), dict) and isinstance(vault_data.get("salts"), dict):
+                try:
+                    _, field_hashes = compute_record_commit(vault_data["fields"], vault_data["salts"])
+                except Exception:
+                    field_hashes = {}
+
+            show_plaintext = bool(pii_allowed and not is_shredded and vault_data is not None)
             meta_raw = self.db.get_issuer_meta(origin, resolved_dept, record_id, target["version"])
             issuer_authority = json.loads(meta_raw) if meta_raw else None
             geo_evidence = self._build_geo_evidence_response(
-                origin, resolved_dept, record_id, target["version"], vault_data, is_shredded
+                origin,
+                resolved_dept,
+                record_id,
+                target["version"],
+                vault_data,
+                is_shredded,
+                pii_allowed=pii_allowed,
             )
 
             return {
@@ -901,8 +1100,11 @@ class SakshiEngine:
                     "log_public_key": log_rec.to_public_dict() if log_rec else None,
                 },
                 "is_shredded": is_shredded,
-                "fields": vault_data["fields"] if vault_data else None,
-                "available_fields": sorted(vault_data["fields"].keys()) if vault_data else [],
+                "pii_unlocked": pii_allowed,
+                "is_demo_seeded": is_demo_seeded,
+                "field_hashes": field_hashes,
+                "fields": vault_data["fields"] if show_plaintext and vault_data else None,
+                "available_fields": sorted(vault_data["fields"].keys()) if show_plaintext and vault_data else [],
                 "issuer_authority": issuer_authority,
                 "geo_evidence": geo_evidence,
                 "history": [
@@ -924,9 +1126,15 @@ class SakshiEngine:
         reveal_keys: List[str],
         dept: Optional[str] = None,
         version: Optional[int] = None,
+        holder_token: Optional[str] = None,
+        pii_authorized: bool = False,
     ) -> Dict[str, Any]:
         with self._lock:
             origin, resolved_dept = self.resolve_record_location(record_id, dept)
+            if not (pii_authorized or self._is_holder_token_valid(origin, resolved_dept, record_id, holder_token)):
+                raise PermissionError(
+                    "Citizen QR holder token or issuing officer authorization is required to generate a selective disclosure bundle."
+                )
             versions = sorted(self._get_record_versions(origin, resolved_dept, record_id), key=lambda x: x["version"])
             target = versions[-1] if version is None else next((v for v in versions if v["version"] == version), None)
             if target is None:
@@ -1003,6 +1211,8 @@ class SakshiEngine:
         version: Optional[int] = None,
         entry_json: Optional[str] = None,
         leaf_index: Optional[int] = None,
+        holder_token: Optional[str] = None,
+        pii_authorized: bool = False,
     ) -> Dict[str, Any]:
         with self._lock:
             origin, resolved_dept = self.resolve_record_location(record_id, dept)
@@ -1043,8 +1253,26 @@ class SakshiEngine:
             meta_raw = self.db.get_issuer_meta(origin, resolved_dept, record_id, target["version"])
             issuer_authority = json.loads(meta_raw) if meta_raw else None
             vault_data, is_shredded = self._vault_plaintext(resolved_dept, record_id, target["version"])
+            token_ok = self._is_holder_token_valid(origin, resolved_dept, record_id, holder_token)
+            pii_allowed = bool(pii_authorized or token_ok)
+            is_demo_seeded = self._is_record_demo_seeded(origin, resolved_dept, record_id)
+
+            field_hashes: Dict[str, str] = {}
+            if vault_data and isinstance(vault_data.get("fields"), dict) and isinstance(vault_data.get("salts"), dict):
+                try:
+                    _, field_hashes = compute_record_commit(vault_data["fields"], vault_data["salts"])
+                except Exception:
+                    field_hashes = {}
+
+            show_plaintext = bool(pii_allowed and not is_shredded and vault_data is not None)
             geo_evidence = self._build_geo_evidence_response(
-                origin, resolved_dept, record_id, target["version"], vault_data, is_shredded
+                origin,
+                resolved_dept,
+                record_id,
+                target["version"],
+                vault_data,
+                is_shredded,
+                pii_allowed=pii_allowed,
             )
             return {
                 "valid": all_ok,
@@ -1055,6 +1283,11 @@ class SakshiEngine:
                 "issuer_kid": e["kid"],
                 "issuer_authority": issuer_authority,
                 "geo_evidence": geo_evidence,
+                "is_shredded": is_shredded,
+                "pii_unlocked": pii_allowed,
+                "is_demo_seeded": is_demo_seeded,
+                "field_hashes": field_hashes,
+                "fields": vault_data["fields"] if show_plaintext and vault_data else None,
                 "checks": {
                     "checkpoint_signature": cp_ok,
                     "merkle_inclusion": inclusion_ok,
@@ -1339,9 +1572,12 @@ class SakshiEngine:
                 self.logs[origin].append(forged_bytes)
                 self._sign_and_persist_checkpoint(origin, ts=forge_ts)
                 # Re-register a fresh active key so normal console stays usable if desired
+                recovery_kid = f"mh-rev-land-recovery-{revoke_ts % 1000}"
                 self.key_registry.generate_and_register(
-                    dept, f"mh-rev-land-recovery-{revoke_ts % 1000}", created_at=revoke_ts + 1
+                    dept, recovery_kid, created_at=revoke_ts + 1
                 )
+                self._persist_key_record(dept, old_kid)
+                self._persist_key_record(dept, recovery_kid)
                 attack_description = f"Attacker used revoked key '{old_kid}' (revoked at {revoke_ts}) to forge a new 7/12 entry timestamped {forge_ts}."
 
             elif attack_type == "split_view_fork":

@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useState } from "react";
+import React, { useEffect, useState } from "react";
 import { AnimatePresence, motion } from "framer-motion";
 import {
   Activity,
@@ -13,6 +13,8 @@ import {
   GitBranch,
   KeyRound,
   Loader2,
+  Lock,
+  LogOut,
   RotateCcw,
   ShieldAlert,
   ShieldCheck,
@@ -21,7 +23,11 @@ import {
   XCircle,
 } from "lucide-react";
 import {
+  OFFICER_SESSION_CLEARED_EVENT,
   getFriendlyErrorMessage,
+  getStoredOfficerSession,
+  loginOfficer,
+  logoutOfficer,
   restoreRedTeamState,
   runBenchmark,
   runRedTeamAttack,
@@ -29,6 +35,7 @@ import {
   type AttackType,
   type BenchmarkResponse,
   type FuzzResponse,
+  type OfficerProfile,
   type RedTeamAttackResponse,
 } from "@/lib/api";
 import { useI18n, type Locale } from "@/lib/i18n";
@@ -104,10 +111,10 @@ const LOCAL_COPY: Record<Locale, LocalCopy> = {
       post_revocation_forgery: "Revoked Key Forgery",
       split_view_fork: "Split-View Server",
     },
-    fuzzBtn: "Run Live Attack Fuzzer (320 Trials)",
-    fuzzRunning: "Running 320 attack trials…",
+    fuzzBtn: "Run Live Attack Fuzzer (100 Trials)",
+    fuzzRunning: "Running 100 attack trials…",
     fuzzSubtitle:
-      "Executes 16 distinct attack classes live on the backend plus 80 honest runs to measure detection rate and false alarms.",
+      "Executes 16 distinct attack classes live in memory (no DB mutation) plus 40 honest runs to measure detection rate and false alarms.",
     fuzzClassGrid: "All 16 Attack Classes (detected / total)",
     sakshiScore: "Sakshi Caught",
     normalScore: "Normal Portal Caught",
@@ -152,10 +159,10 @@ const LOCAL_COPY: Record<Locale, LocalCopy> = {
       post_revocation_forgery: "रद्द कुंजी से जालसाजी",
       split_view_fork: "स्प्लिट-व्यू सर्वर",
     },
-    fuzzBtn: "लाइव अटैक फ़ज़र चलाएँ (320 ट्रायल)",
-    fuzzRunning: "320 हमले चल रहे हैं…",
+    fuzzBtn: "लाइव अटैक फ़ज़र चलाएँ (100 ट्रायल)",
+    fuzzRunning: "100 हमले चल रहे हैं…",
     fuzzSubtitle:
-      "बैकएंड पर 16 अलग हमले और 80 ईमानदार रन चलाकर पहचान दर और गलत अलार्म की जाँच करता है।",
+      "इन-मेमोरी (बिना DB बदलाव) 16 अलग हमले और 40 ईमानदार रन चलाकर पहचान दर और गलत अलार्म की जाँच करता है।",
     fuzzClassGrid: "सभी 16 हमले की श्रेणियाँ (पकड़े / कुल)",
     sakshiScore: "साक्षी ने पकड़ा",
     normalScore: "सामान्य पोर्टल ने पकड़ा",
@@ -200,10 +207,10 @@ const LOCAL_COPY: Record<Locale, LocalCopy> = {
       post_revocation_forgery: "रद्द कीने बनावटगिरी",
       split_view_fork: "स्प्लिट-व्ह्यू सर्व्हर",
     },
-    fuzzBtn: "लाइव्ह अटॅक फझर चालवा (320 ट्रायल्स)",
-    fuzzRunning: "320 हल्ले चालू आहेत…",
+    fuzzBtn: "लाइव्ह अटॅक फझर चालवा (100 ट्रायल्स)",
+    fuzzRunning: "100 हल्ले चालू आहेत…",
     fuzzSubtitle:
-      "बॅकएंडवर 16 वेगवेगळे हल्ले आणि 80 प्रामाणिक रन चालवून ओळख दर आणि चुकीचे अलार्म मोजते.",
+      "इन-मेमरी (DB न बदलता) 16 वेगवेगळे हल्ले आणि 40 प्रामाणिक रन चालवून ओळख दर आणि चुकीचे अलार्म मोजते.",
     fuzzClassGrid: "सर्व 16 हल्ला वर्ग (पकडले / एकूण)",
     sakshiScore: "साक्षीने पकडले",
     normalScore: "सामान्य पोर्टलने पकडले",
@@ -246,6 +253,52 @@ export function RedTeamLab({ onDataChanged }: RedTeamLabProps) {
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
 
+  // Inline Chief Admin auth state (needed only for DB-mutating attacks & restore)
+  const [officer, setOfficer] = useState<OfficerProfile | null>(null);
+  const [adminId, setAdminId] = useState("MH-ADMIN-01");
+  const [adminPasscode, setAdminPasscode] = useState("");
+  const [adminAuthBusy, setAdminAuthBusy] = useState(false);
+  const [adminAuthError, setAdminAuthError] = useState<string | null>(null);
+
+  useEffect(() => {
+    const sync = () => {
+      const s = getStoredOfficerSession();
+      setOfficer(s?.officer ?? null);
+    };
+    sync();
+    window.addEventListener(OFFICER_SESSION_CLEARED_EVENT, sync);
+    return () => window.removeEventListener(OFFICER_SESSION_CLEARED_EVENT, sync);
+  }, []);
+
+  const isChiefAdmin = officer?.role === "CHIEF_ADMIN";
+
+  const handleAdminSignIn = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!adminId.trim() || !adminPasscode) return;
+    setAdminAuthBusy(true);
+    setAdminAuthError(null);
+    setError(null);
+    try {
+      const res = await loginOfficer(adminId.trim(), adminPasscode);
+      setOfficer(res.officer);
+      setAdminPasscode("");
+      if (res.officer.role !== "CHIEF_ADMIN") {
+        setAdminAuthError(
+          `Signed in as ${res.officer.officer_id} (${res.officer.role}). Live DB attacks require CHIEF_ADMIN (MH-ADMIN-01).`
+        );
+      }
+    } catch (err) {
+      setAdminAuthError(getFriendlyErrorMessage(err));
+    } finally {
+      setAdminAuthBusy(false);
+    }
+  };
+
+  const handleAdminSignOut = () => {
+    logoutOfficer(true);
+    setOfficer(null);
+  };
+
   // Tab 1: Insider Hacks
   const [runningAttack, setRunningAttack] = useState<AttackType | "restore" | null>(null);
   const [attackResult, setAttackResult] = useState<RedTeamAttackResponse | null>(null);
@@ -260,6 +313,11 @@ export function RedTeamLab({ onDataChanged }: RedTeamLabProps) {
   const [benchResult, setBenchResult] = useState<BenchmarkResponse | null>(null);
 
   const handleRunAttack = async (attackType: AttackType) => {
+    const needsAdmin = attackType !== "split_view_fork";
+    if (needsAdmin && !isChiefAdmin) {
+      setError("Chief Admin sign-in (MH-ADMIN-01) is required for live DB-mutating attacks. Split-View Server, Auto Attack Tester, and Speed Test remain open to all judges.");
+      return;
+    }
     setRunningAttack(attackType);
     setError(null);
     setNotice(null);
@@ -276,6 +334,10 @@ export function RedTeamLab({ onDataChanged }: RedTeamLabProps) {
   };
 
   const handleRestore = async () => {
+    if (!isChiefAdmin) {
+      setError("Chief Admin sign-in (MH-ADMIN-01) is required to restore the live database.");
+      return;
+    }
     setRunningAttack("restore");
     setError(null);
     setNotice(null);
@@ -296,7 +358,7 @@ export function RedTeamLab({ onDataChanged }: RedTeamLabProps) {
     setFuzzLoading(true);
     setError(null);
     try {
-      const res = await runRedTeamFuzz(320, 80);
+      const res = await runRedTeamFuzz(100, 40);
       setFuzzResult(res);
     } catch (err) {
       setError(getFriendlyErrorMessage(err));
@@ -393,7 +455,76 @@ export function RedTeamLab({ onDataChanged }: RedTeamLabProps) {
 
       {/* TAB 1: Insider Hacks */}
       {tab === "hacks" && (
-        <div className="flex flex-1 gap-4 overflow-hidden p-4">
+        <div className="flex flex-1 flex-col gap-3 overflow-hidden p-4">
+          {/* Inline Chief Admin Mini-Login Bar */}
+          {!isChiefAdmin ? (
+            <div className="flex shrink-0 flex-wrap items-center justify-between gap-3 rounded-2xl border border-[#0B2E22]/12 bg-white px-4 py-2.5 shadow-xs">
+              <div className="flex min-w-0 items-center gap-2.5">
+                <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-xl bg-[#0B2E22] text-[#E1FF04]">
+                  <Lock className="h-4 w-4" />
+                </div>
+                <div className="min-w-0">
+                  <p className="text-xs font-extrabold text-[#0B2E22]">
+                    Chief Admin Sign-In Required for Live DB Attacks
+                  </p>
+                  <p className="text-[11px] text-[#0B2E22]/60">
+                    Split-View Server, Auto Attack Tester, and 1 Lakh Speed Test remain open to all judges without login.
+                  </p>
+                </div>
+              </div>
+
+              <form onSubmit={(e) => void handleAdminSignIn(e)} className="flex flex-wrap items-center gap-2">
+                <input
+                  type="text"
+                  value={adminId}
+                  onChange={(e) => setAdminId(e.target.value)}
+                  placeholder="MH-ADMIN-01"
+                  aria-label="Chief Admin Officer ID"
+                  className="w-32 rounded-full border border-[#0B2E22]/15 bg-[#FAF9F6] px-3 py-1.5 font-mono text-[11px] font-bold text-[#0B2E22] focus:border-[#0B2E22] focus:bg-white focus:outline-none"
+                />
+                <input
+                  type="password"
+                  value={adminPasscode}
+                  onChange={(e) => setAdminPasscode(e.target.value)}
+                  placeholder="Admin passcode"
+                  aria-label="Chief Admin Passcode"
+                  className="w-36 rounded-full border border-[#0B2E22]/15 bg-[#FAF9F6] px-3 py-1.5 text-[11px] font-semibold text-[#0B2E22] focus:border-[#0B2E22] focus:bg-white focus:outline-none"
+                />
+                <button
+                  type="submit"
+                  disabled={adminAuthBusy || !adminId.trim() || !adminPasscode}
+                  className="inline-flex cursor-pointer items-center gap-1.5 rounded-full bg-[#0B2E22] px-3.5 py-1.5 text-[11px] font-extrabold text-[#E1FF04] transition hover:bg-[#144333] disabled:opacity-50"
+                >
+                  {adminAuthBusy ? <Loader2 className="h-3 w-3 animate-spin" /> : <KeyRound className="h-3 w-3" />}
+                  Unlock DB Lab
+                </button>
+              </form>
+              {adminAuthError && (
+                <p className="w-full text-[11px] font-bold text-[#B42318]">
+                  {adminAuthError}
+                </p>
+              )}
+            </div>
+          ) : (
+            <div className="flex shrink-0 flex-wrap items-center justify-between gap-2 rounded-2xl border border-emerald-300/70 bg-[#0B2E22] px-4 py-2 text-xs text-white">
+              <div className="flex items-center gap-2 font-bold">
+                <ShieldCheck className="h-4 w-4 text-[#E1FF04]" />
+                <span>
+                  Chief Admin Unlocked ({officer?.officer_id}) — Live DB mutations & restore enabled
+                </span>
+              </div>
+              <button
+                type="button"
+                onClick={handleAdminSignOut}
+                className="inline-flex cursor-pointer items-center gap-1 rounded-full bg-white/12 px-2.5 py-1 text-[10.5px] font-bold text-white hover:bg-[#E1FF04] hover:text-[#0B2E22]"
+              >
+                <LogOut className="h-3 w-3" />
+                Sign out
+              </button>
+            </div>
+          )}
+
+          <div className="flex min-h-0 flex-1 gap-4 overflow-hidden">
           {/* Left Attack Rail */}
           <aside className="flex w-[272px] shrink-0 flex-col overflow-hidden rounded-[28px] border border-[#0B2E22]/10 bg-white p-4 shadow-[0_18px_40px_-26px_rgba(11,46,34,0.18)]">
             <h2 className="mb-3 font-mono text-[10.5px] font-extrabold uppercase tracking-wider text-[#0B2E22]/55">
@@ -403,6 +534,8 @@ export function RedTeamLab({ onDataChanged }: RedTeamLabProps) {
               {ATTACK_LIST.map(({ type, icon: Icon }) => {
                 const isActive = attackResult?.attack_type === type;
                 const isBusy = runningAttack === type;
+                const isReadOnly = type === "split_view_fork";
+                const locked = !isReadOnly && !isChiefAdmin;
                 return (
                   <motion.button
                     key={type}
@@ -414,7 +547,9 @@ export function RedTeamLab({ onDataChanged }: RedTeamLabProps) {
                     className={`flex cursor-pointer items-center gap-2.5 rounded-2xl border px-3.5 py-3 text-left text-xs font-bold transition disabled:opacity-50 ${
                       isActive
                         ? "border-[#FF3B30] bg-[#FF3B30] text-white shadow-[0_12px_26px_-14px_rgba(255,59,48,0.65)]"
-                        : "border-[#0B2E22]/10 bg-[#FAF9F6] text-[#0B2E22] hover:border-[#FF3B30]/45 hover:bg-[#FFF5F5]"
+                        : locked
+                          ? "border-[#0B2E22]/10 bg-[#FAF9F6] text-[#0B2E22]/55 hover:border-[#0B2E22]/25"
+                          : "border-[#0B2E22]/10 bg-[#FAF9F6] text-[#0B2E22] hover:border-[#FF3B30]/45 hover:bg-[#FFF5F5]"
                     }`}
                   >
                     {isBusy ? (
@@ -422,11 +557,22 @@ export function RedTeamLab({ onDataChanged }: RedTeamLabProps) {
                     ) : (
                       <Icon
                         className={`h-4 w-4 shrink-0 ${
-                          isActive ? "text-white" : "text-[#FF3B30]"
+                          isActive
+                            ? "text-white"
+                            : locked
+                              ? "text-[#0B2E22]/40"
+                              : "text-[#FF3B30]"
                         }`}
                       />
                     )}
-                    <span className="truncate">{copy.attackLabels[type]}</span>
+                    <span className="min-w-0 flex-1 truncate">{copy.attackLabels[type]}</span>
+                    {isReadOnly ? (
+                      <span className={`shrink-0 rounded-full px-1.5 py-0.5 font-mono text-[9px] font-extrabold ${isActive ? "bg-white/20 text-white" : "bg-[#E1FF04] text-[#0B2E22]"}`}>
+                        OPEN
+                      </span>
+                    ) : locked ? (
+                      <Lock className="h-3.5 w-3.5 shrink-0 text-[#0B2E22]/35" />
+                    ) : null}
                   </motion.button>
                 );
               })}
@@ -438,7 +584,7 @@ export function RedTeamLab({ onDataChanged }: RedTeamLabProps) {
                 size="sm"
                 hideIcon
                 className="w-full"
-                disabled={runningAttack !== null}
+                disabled={runningAttack !== null || !isChiefAdmin}
                 onClick={() => void handleRestore()}
               >
                 {runningAttack === "restore" ? (
@@ -606,6 +752,7 @@ export function RedTeamLab({ onDataChanged }: RedTeamLabProps) {
                 </motion.div>
               )}
             </AnimatePresence>
+          </div>
           </div>
         </div>
       )}

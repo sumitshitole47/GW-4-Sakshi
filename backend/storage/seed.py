@@ -31,6 +31,7 @@ def seed_initial_data(engine: "SakshiEngine") -> Dict[str, Any]:
             "citizen_ref": "DEMO-ID-MH-0042",
         },
         issued_at=base_ts + 100,
+        is_demo_seeded=True,
     )
     engine.correct_record(
         dept="REV-LAND",
@@ -63,6 +64,7 @@ def seed_initial_data(engine: "SakshiEngine") -> Dict[str, Any]:
             "citizen_ref": "DEMO-ID-MH-0107",
         },
         issued_at=base_ts + 7200,
+        is_demo_seeded=True,
     )
     seeded_mh.append("7-12/PUNE/2026/0107")
 
@@ -80,6 +82,7 @@ def seed_initial_data(engine: "SakshiEngine") -> Dict[str, Any]:
             "citizen_ref": "DEMO-ID-MH-0881",
         },
         issued_at=base_ts + 10800,
+        is_demo_seeded=True,
     )
     engine.revoke_record(
         dept="REV-LAND",
@@ -102,6 +105,7 @@ def seed_initial_data(engine: "SakshiEngine") -> Dict[str, Any]:
             "citizen_ref": "DEMO-ID-MH-0913",
         },
         issued_at=base_ts + 18000,
+        is_demo_seeded=True,
     )
     seeded_mh.append("RTI/MH/2026/0913")
 
@@ -118,6 +122,7 @@ def seed_initial_data(engine: "SakshiEngine") -> Dict[str, Any]:
             "citizen_ref": "DEMO-ID-MH-1044",
         },
         issued_at=base_ts + 21600,
+        is_demo_seeded=True,
     )
     seeded_mh.append("RTI/MH/2026/1044")
 
@@ -134,6 +139,7 @@ def seed_initial_data(engine: "SakshiEngine") -> Dict[str, Any]:
             "citizen_ref": "DEMO-ID-MH-4410",
         },
         issued_at=base_ts + 25200,
+        is_demo_seeded=True,
     )
     seeded_mh.append("CERT/PMC/2026/4410")
 
@@ -150,6 +156,7 @@ def seed_initial_data(engine: "SakshiEngine") -> Dict[str, Any]:
             "citizen_ref": "DEMO-ID-MH-4411",
         },
         issued_at=base_ts + 28800,
+        is_demo_seeded=True,
     )
     seeded_mh.append("CERT/PMC/2026/4411")
 
@@ -166,6 +173,7 @@ def seed_initial_data(engine: "SakshiEngine") -> Dict[str, Any]:
             "issuing_division": "PWD Pune Division 2",
         },
         issued_at=base_ts + 32400,
+        is_demo_seeded=True,
     )
     seeded_mh.append("TENDER/PWD/2026/772")
 
@@ -182,6 +190,7 @@ def seed_initial_data(engine: "SakshiEngine") -> Dict[str, Any]:
             "citizen_ref": "DEMO-ID-KA-1102",
         },
         issued_at=base_ts + 36000,
+        is_demo_seeded=True,
     )
     seeded_ka.append("RTC/BLR/2026/1102")
 
@@ -197,6 +206,7 @@ def seed_initial_data(engine: "SakshiEngine") -> Dict[str, Any]:
             "citizen_ref": "DEMO-ID-KA-2208",
         },
         issued_at=base_ts + 39600,
+        is_demo_seeded=True,
     )
     seeded_ka.append("RTC/MYS/2026/2208")
 

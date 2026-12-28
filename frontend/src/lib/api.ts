@@ -40,6 +40,7 @@ export interface GeoEvidencePayload {
   size_bytes?: number;
   image_data_url: string | null;
   shredded: boolean;
+  locked?: boolean;
 }
 
 export interface OfficerProfile {
@@ -390,6 +391,8 @@ export interface RecordSummary {
   issuer_kid: string;
   issued_at: number;
   is_shredded: boolean;
+  has_geo_evidence?: boolean;
+  is_demo_seeded?: boolean;
   issuer_authority?: IssuerAuthority | null;
   history: RecordHistoryItem[];
 }
@@ -427,11 +430,22 @@ export interface RecordProofResponse {
     log_public_key: KeyRecordPublic | null;
   };
   is_shredded: boolean;
+  pii_unlocked: boolean;
+  is_demo_seeded?: boolean;
+  field_hashes?: Record<string, string>;
   fields: Record<string, string> | null;
   available_fields: string[];
   issuer_authority?: IssuerAuthority | null;
   geo_evidence?: GeoEvidencePayload | null;
   history: RecordHistoryItem[];
+}
+
+export interface DemoHolderTokenResponse {
+  origin: string;
+  dept: string;
+  record_id: string;
+  holder_token: string;
+  is_demo_seeded: boolean;
 }
 
 export interface MonitorAlert {
@@ -486,6 +500,7 @@ export interface RecordMutationResponse {
   issued_at: number;
   issuer_authority?: IssuerAuthority | null;
   geo_evidence?: GeoEvidencePayload | null;
+  holder_token?: string | null;
   entry: LogEntryObj;
   checkpoint: CheckpointDict;
   smt_root_hex: string;
@@ -538,6 +553,8 @@ export interface OnlineVerifyRequest {
   version?: number;
   entry_json?: string;
   leaf_index?: number;
+  holder_token?: string;
+  h?: string;
 }
 
 export interface OnlineVerifyResponse {
@@ -549,6 +566,11 @@ export interface OnlineVerifyResponse {
   issuer_kid?: string;
   issuer_authority?: IssuerAuthority | null;
   geo_evidence?: GeoEvidencePayload | null;
+  is_shredded?: boolean;
+  pii_unlocked?: boolean;
+  is_demo_seeded?: boolean;
+  field_hashes?: Record<string, string>;
+  fields?: Record<string, string> | null;
   checks: {
     checkpoint_signature: boolean;
     merkle_inclusion: boolean;
@@ -682,15 +704,30 @@ export async function getRecords(dept?: string): Promise<RecordsListResponse> {
 
 export async function getRecordProof(
   recordId: string,
-  opts?: { dept?: string; version?: number }
+  opts?: { dept?: string; version?: number; holderToken?: string }
 ): Promise<RecordProofResponse> {
   return request<RecordProofResponse>(
     "/api/record/proof",
-    {},
+    { headers: getAuthHeaders() },
     {
       record_id: recordId,
       dept: opts?.dept,
       version: opts?.version,
+      h: opts?.holderToken,
+    }
+  );
+}
+
+export async function getDemoHolderToken(
+  recordId: string,
+  dept?: string
+): Promise<DemoHolderTokenResponse> {
+  return request<DemoHolderTokenResponse>(
+    "/api/record/demo-holder-token",
+    {},
+    {
+      record_id: recordId,
+      dept,
     }
   );
 }
@@ -773,6 +810,7 @@ export async function verifyOnline(
 ): Promise<OnlineVerifyResponse> {
   return request<OnlineVerifyResponse>("/api/verify/online", {
     method: "POST",
+    headers: getAuthHeaders(),
     body: JSON.stringify(body),
   });
 }
@@ -920,21 +958,24 @@ export interface BenchmarkResponse {
 export async function createDisclosure(
   recordId: string,
   revealKeys: string[],
-  opts?: { dept?: string; version?: number }
+  opts?: { dept?: string; version?: number; holderToken?: string }
 ): Promise<DisclosureResponse> {
   return request<DisclosureResponse>(
     "/api/record/disclosure",
     {
       method: "POST",
+      headers: getAuthHeaders(),
       body: JSON.stringify({
         reveal_keys: revealKeys,
         dept: opts?.dept,
         version: opts?.version,
+        holder_token: opts?.holderToken,
       }),
     },
     {
       record_id: recordId,
       dept: opts?.dept,
+      h: opts?.holderToken,
     }
   );
 }
@@ -971,13 +1012,19 @@ export async function runRedTeamAttack(
   attackType: AttackType,
   targetRecordId?: string
 ): Promise<RedTeamAttackResponse> {
-  return request<RedTeamAttackResponse>("/api/redteam/attack", {
-    method: "POST",
-    body: JSON.stringify({
-      attack_type: attackType,
-      target_record_id: targetRecordId,
-    }),
-  }, undefined, true);
+  const needsAdmin = attackType !== "split_view_fork";
+  return request<RedTeamAttackResponse>(
+    "/api/redteam/attack",
+    {
+      method: "POST",
+      body: JSON.stringify({
+        attack_type: attackType,
+        target_record_id: targetRecordId,
+      }),
+    },
+    undefined,
+    needsAdmin
+  );
 }
 
 export async function restoreRedTeamState(): Promise<RedTeamRestoreResponse> {
@@ -987,8 +1034,8 @@ export async function restoreRedTeamState(): Promise<RedTeamRestoreResponse> {
 }
 
 export async function runRedTeamFuzz(
-  trials: number = 320,
-  honestTrials: number = 80
+  trials: number = 100,
+  honestTrials: number = 40
 ): Promise<FuzzResponse> {
   return request<FuzzResponse>("/api/redteam/fuzz", {
     method: "POST",
@@ -996,7 +1043,7 @@ export async function runRedTeamFuzz(
       trials,
       honest_trials: honestTrials,
     }),
-  }, undefined, true);
+  });
 }
 
 export async function runBenchmark(
@@ -1009,7 +1056,7 @@ export async function runBenchmark(
       records,
       probes,
     }),
-  }, undefined, true);
+  });
 }
 
 export function getQrPngUrl(payload: string): string {

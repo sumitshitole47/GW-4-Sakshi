@@ -72,7 +72,8 @@ export function GeoEvidenceCard({
 
   const imageUrl = evidence?.image_data_url ?? null;
   const expectedHash = evidence?.sha256_hex ?? "";
-  const isShredded = Boolean(evidence?.shredded) || !imageUrl;
+  const isLocked = Boolean(evidence?.locked) && !evidence?.shredded;
+  const isShredded = Boolean(evidence?.shredded) || (!imageUrl && !isLocked);
 
   useEffect(() => {
     let cancelled = false;
@@ -137,16 +138,22 @@ export function GeoEvidenceCard({
             </span>
           </div>
 
-          {!isShredded && hashState === "match" && (
+          {!isShredded && !isLocked && hashState === "match" && (
             <span className="inline-flex items-center gap-1 rounded-full bg-emerald-500/15 px-2.5 py-0.5 font-mono text-[10px] font-extrabold text-[#15803D]">
               <CheckCircle2 className="h-3 w-3" />
               {t("geo.hashVerifiedBadge")}
             </span>
           )}
-          {!isShredded && hashState === "mismatch" && (
+          {!isShredded && !isLocked && hashState === "mismatch" && (
             <span className="inline-flex items-center gap-1 rounded-full bg-[#FF3B30] px-2.5 py-0.5 font-mono text-[10px] font-extrabold text-white">
               <ShieldAlert className="h-3 w-3" />
               {t("geo.hashMismatchBadge")}
+            </span>
+          )}
+          {isLocked && (
+            <span className="inline-flex items-center gap-1 rounded-full bg-[#0B2E22]/10 px-2.5 py-0.5 font-mono text-[10px] font-extrabold text-[#0B2E22]">
+              <EyeOff className="h-3 w-3" />
+              Locked · Holder Token Required
             </span>
           )}
           {isShredded && (
@@ -168,6 +175,11 @@ export function GeoEvidenceCard({
           {isShredded ? (
             <div className="flex h-24 items-center justify-center rounded-xl border border-dashed border-amber-400 bg-amber-50 p-2 text-center text-amber-800 sm:h-28">
               <EyeOff className="h-6 w-6" />
+            </div>
+          ) : isLocked ? (
+            <div className="flex h-24 flex-col items-center justify-center gap-1 rounded-xl border border-dashed border-[#0B2E22]/25 bg-[#FAF9F6] p-2 text-center text-[#0B2E22]/65 sm:h-28">
+              <EyeOff className="h-5 w-5" />
+              <span className="text-[10px] font-bold">Photo Locked</span>
             </div>
           ) : (
             <button
@@ -191,6 +203,11 @@ export function GeoEvidenceCard({
             {isShredded && (
               <div className="rounded-xl border border-amber-300 bg-amber-50 px-3 py-2 text-xs font-bold text-amber-950">
                 {t("geo.shreddedNotice")}
+              </div>
+            )}
+            {isLocked && (
+              <div className="rounded-xl border border-[#0B2E22]/12 bg-[#FAF9F6] px-3 py-2 text-xs font-medium text-[#0B2E22]/75">
+                Photo bytes stay encrypted inside the vault until the citizen&apos;s QR holder token or issuing officer unlocks this record. Public SHA-256 commitment remains verifiable below.
               </div>
             )}
 
