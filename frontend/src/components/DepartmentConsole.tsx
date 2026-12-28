@@ -356,7 +356,7 @@ export function DepartmentConsole({
 
     const stored = getStoredOfficerSession();
     if (!stored) {
-      Promise.resolve().then(() => {
+      void Promise.resolve().then(() => {
         if (!cancelled) setSessionChecked(true);
       });
     } else {

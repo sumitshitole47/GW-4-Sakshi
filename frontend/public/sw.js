@@ -49,9 +49,10 @@ self.addEventListener("fetch", (event) => {
         .then((res) => {
           if (res && res.ok && url.pathname.startsWith("/verify")) {
             const copy = res.clone();
-            caches.open(CACHE_NAME).then((cache) => {
-              cache.put("/verify", copy).catch(() => {});
-            });
+            void caches
+              .open(CACHE_NAME)
+              .then((cache) => cache.put("/verify", copy))
+              .catch(() => {});
           }
           return res;
         })

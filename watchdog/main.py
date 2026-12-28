@@ -567,7 +567,7 @@ def create_app(
                 try:
                     await task
                 except asyncio.CancelledError:
-                    pass
+                    raise
 
     watchdog_app = FastAPI(
         title="SAKSHI Independent Watchdog",
