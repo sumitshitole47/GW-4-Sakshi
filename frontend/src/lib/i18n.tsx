@@ -153,6 +153,15 @@ const EN_STRINGS: Record<string, string> = {
   "common.backendError":
     "Unable to reach the SAKSHI backend at {url}. Please verify the FastAPI server is running.",
 
+  // Render Free-Tier Cold-Start Wake Banner
+  "wake.title": "Connecting to Sakshi Registry…",
+  "wake.subtitle": "Waking up cloud node (first visit may take ~30s)",
+  "wake.elapsed": "{sec}s elapsed",
+  "wake.failedTitle": "Registry node did not respond",
+  "wake.failedSubtitle":
+    "Could not reach the cloud backend after waiting. Check your connection or retry.",
+  "wake.retry": "Retry Connection",
+
   // Citizen Verifier
   "verifier.title": "Verify a Public Record",
   "verifier.subtitle":
@@ -808,6 +817,14 @@ const HI_STRINGS: Record<string, string> = {
   "common.backendError":
     "{url} पर साक्षी बैकएंड उपलब्ध नहीं है। कृपया जाँचें कि FastAPI सर्वर चल रहा है।",
 
+  "wake.title": "साक्षी रजिस्ट्री से जुड़ रहे हैं…",
+  "wake.subtitle": "क्लाउड नोड चालू हो रहा है (पहली बार ~30 सेकंड लग सकते हैं)",
+  "wake.elapsed": "{sec} सेकंड",
+  "wake.failedTitle": "रजिस्ट्री नोड ने उत्तर नहीं दिया",
+  "wake.failedSubtitle":
+    "प्रतीक्षा के बाद भी क्लाउड बैकएंड उपलब्ध नहीं हुआ। कृपया पुनः प्रयास करें।",
+  "wake.retry": "पुनः प्रयास करें",
+
   // Citizen Verifier
   "verifier.title": "सरकारी रिकॉर्ड जांचें",
   "verifier.subtitle":
@@ -1462,6 +1479,14 @@ const MR_STRINGS: Record<string, string> = {
   "common.restore": "स्वच्छ स्थिती पुनर्संचयित करा",
   "common.backendError":
     "{url} वर साक्षी बॅकएंड उपलब्ध नाही. कृपया FastAPI सर्व्हर सुरू असल्याची खात्री करा.",
+
+  "wake.title": "साक्षी रजिस्ट्रीशी जोडले जात आहे…",
+  "wake.subtitle": "क्लाउड नोड सुरू होत आहे (पहिल्या भेटीत ~30 सेकंद लागू शकतात)",
+  "wake.elapsed": "{sec} सेकंद",
+  "wake.failedTitle": "रजिस्ट्री नोडने प्रतिसाद दिला नाही",
+  "wake.failedSubtitle":
+    "प्रतीक्षेनंतरही क्लाउड बॅकएंड उपलब्ध झाला नाही. कृपया पुन्हा प्रयत्न करा.",
+  "wake.retry": "पुन्हा प्रयत्न करा",
 
   // Citizen Verifier
   "verifier.title": "सरकारी नोंद तपासा",

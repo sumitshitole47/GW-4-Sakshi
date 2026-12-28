@@ -29,7 +29,11 @@ Centralized government databases and static QR codes share the same fatal flaw: 
 | **Bonus 4:** Offline QR + EN/HI/MR + MH↔KA Federation | Pure-browser offline verification (works with API killed), English / हिन्दी / मराठी switcher, and Maharashtra (`sakshi.in/mh-revenue`) ↔ Karnataka (`sakshi.in/ka-revenue`) cross-state checkpoint anchoring | `Verify`, `QR Gossip` & `Watchdog` |
 | **Extra:** 256-bit SMT Latest-Version Map | Cryptographic proof that a presented record is the **latest version** and **not revoked** | `Verify` |
 | **Extra:** DPDP Crypto-Shredding | Deletes per-record AES-256-GCM DEK in `dept_vault`; PII becomes unreadable while the public Merkle commitment remains valid | `Office` & `Verify` |
-| **Extra:** Red-Team Insider Lab & Live Fuzzer | One-click `backdate_entry`, `modify_content`, `delete_record`, `reorder_records`, `post_revocation_forgery`, `split_view_fork` vs Naive Signed-DB baseline + live Hypothesis fuzzer + clean state restore | `Attack Lab` |
+| **Extra:** Per-Record Holder Capability Token (`?h=`) | Anonymous lookups verify RFC 6962 proof, SMT freshness, and `field_hashes` with zero plaintext PII; encrypted vault fields unlock only with the citizen's QR token or authorized officer | `Verify` & `Office` |
+| **Extra:** Hash-Locked Geo-Tagged Photo Evidence | Optional camera/upload photo compressed client-side, SHA-256 hash-locked inside the Merkle commitment, encrypted in `dept_vault` (DPDP-shreddable) | `Office` & `Verify` |
+| **Extra:** Independent External Watchdog (`watchdog/`) | Separate zero-shared-infrastructure FastAPI microservice auditing checkpoints, monotonic growth, RFC 6962 consistency proofs, and pinned/TOFU keys | `Watchdog` & `render.yaml` |
+| **Extra:** Frontend Trust-Anchor Pinning & Offline SW | Build-pinned (`NEXT_PUBLIC_PINNED_LOG_KEYS`) or browser-TOFU log key pinning + zero-dependency Service Worker (`/sw.js`) for offline `/verify` reload | `Verify` & `Watchdog` |
+| **Extra:** Red-Team Insider Lab & Live Fuzzer | DB-mutating attacks & restore gated behind `CHIEF_ADMIN` inline login; `Split-View Server`, `Auto Attack Tester` (capped `<=100`), and `1 Lakh Speed Test` open to all judges | `Attack Lab` |
 | **Extra:** Independent Monitor Audit Feed | Mirror state, accepted checkpoint, tamper diff classification, and broken red Merkle path visualizer | `Watchdog` |
 
 ---
@@ -184,9 +188,17 @@ Wall Time       : 23.55s
 
 ---
 
-## 6. Honest Trust Boundaries & Ethics
+## 6. Production Scaling & Threat Model
 
-- **Offline QR vs Live Global Consistency:** Offline QR verification mathematically proves inclusion against a **trusted signed checkpoint**, *not* live global consistency on its own. Detecting whether a malicious operator serves two conflicting histories requires **QR-Gossip** between citizens/CSCs, **Independent Monitors**, or cross-state checkpoint anchoring.
-- **Issuance Truth Boundary:** SAKSHI guarantees tamper-evidence *after* signing. It cannot mathematically prevent false data from being entered by a dishonest clerk *before* a record is signed and committed.
+### Production Scaling Path
+- **Storage & Sequencing:** Replace single-node SQLite (`backend/data/sakshi.db`) with PostgreSQL + a dedicated Trillian / Tessera append-only log sequencer for horizontal read replicas and multi-AZ durability.
+- **Key Management:** Replace local `SAKSHI_KEY_SEED`-wrapped Ed25519 keys with FIPS 140-3 Cloud HSM / KMS signing keys backed by Parichay SSO and hardware DSC tokens.
+- **Independent Witnessing:** Deploy `watchdog/` (and multiple civic/CSO witness nodes) in separate cloud accounts with `PINNED_LOG_KEYS_JSON` pinned out-of-band.
+- **Cold-Start Resilience:** The frontend automatically polls `/api/health` (`waitForBackendReady`, up to 55s) with a calm waking banner so sleeping free-tier containers recover seamlessly without requiring manual refreshes.
+
+### Honest Trust Boundaries & Ethics
+- **Zero-PII Public Log vs Vault Access:** Public log entries (`public_log_entries`) store only salted SHA-256 commitments and non-PII accountability metadata. Plaintext fields and geo-evidence photo bytes live strictly encrypted in `dept_vault` and require either the citizen's per-record QR holder capability token (`&h=`) or an authorized issuing officer.
+- **Offline QR vs Live Global Consistency:** Offline QR verification (backed by `/sw.js` cached app shell) mathematically proves inclusion against a **pinned/trusted signed checkpoint**, *not* live global consistency on its own. Detecting equivocation requires **QR-Gossip**, the **Independent External Watchdog**, or cross-state checkpoint anchoring.
+- **Geo-Photo & Issuance Truth Boundary:** Hash-locking binds photo bytes and officer-supplied GPS/timestamp metadata to the record *after* issuance; it cannot cryptographically prove physical presence or prevent false data entered *before* signing (EXIF/GPS can be spoofed client-side without hardware attestation).
 - **Crypto-Shredding Disclaimer:** Deleting the per-record AES-256-GCM DEK in `dept_vault` is a privacy-first technical design compatible with erasure principles (such as DPDP), **not legal advice** or formal statutory compliance certification.
 - **Synthetic Data Only:** All seeded departments, 7/12 extracts, RTI replies, municipal certificates, and PWD tenders are **100% synthetic** demo records containing **zero real citizen PII**.

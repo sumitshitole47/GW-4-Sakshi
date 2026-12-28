@@ -15,6 +15,7 @@ import {
 import type { RecordProofResponse } from "@/lib/api";
 import { useDeptLabel, useI18n } from "@/lib/i18n";
 import { buildVerifyQrUrl } from "@/lib/qr-link";
+import { formatFieldLabel, truncateHex } from "@/lib/format";
 import { IssuerAuthorityCard } from "@/components/IssuerAuthorityCard";
 import { GeoEvidenceCard } from "@/components/GeoEvidenceCard";
 import { MagneticButton } from "@/components/motion/MagneticButton";
@@ -25,16 +26,6 @@ export interface PrintableCertificateProps {
   proof: RecordProofResponse | null;
   verdictTone: "emerald" | "amber" | "crimson";
   holderToken?: string | null;
-}
-
-function truncateHash(hex: string | null | undefined, head = 12, tail = 10): string {
-  if (!hex) return "—";
-  if (hex.length <= head + tail + 3) return hex;
-  return `${hex.slice(0, head)}…${hex.slice(-tail)}`;
-}
-
-function formatFieldLabel(key: string): string {
-  return key.replace(/_/g, " ").replace(/\b\w/g, (ch) => ch.toUpperCase());
 }
 
 function formatTimestamp(ts: number | null | undefined): string {
@@ -367,7 +358,7 @@ export function PrintableCertificate({
                             {t("cert.commitLabel")}
                           </div>
                           <div className="truncate font-mono text-[11px] font-bold text-[#14C8FF]">
-                            {truncateHash(proof.entry.commit, 14, 12)}
+                            {truncateHex(proof.entry.commit, 14, 12)}
                           </div>
                         </div>
 
@@ -376,7 +367,7 @@ export function PrintableCertificate({
                             {t("cert.merkleRootLabel")}
                           </div>
                           <div className="truncate font-mono text-[11px] font-bold text-[#E1FF04]">
-                            {truncateHash(proof.checkpoint.root_hex, 14, 12)}
+                            {truncateHex(proof.checkpoint.root_hex, 14, 12)}
                           </div>
                         </div>
                       </div>

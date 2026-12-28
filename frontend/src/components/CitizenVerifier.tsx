@@ -43,12 +43,14 @@ import {
   getRecordProof,
   getRecords,
   verifyOnline,
+  waitForBackendReady,
   type DisclosureResponse,
   type OnlineVerifyResponse,
   type RecordHistoryItem,
   type RecordProofResponse,
   type RecordSummary,
 } from "@/lib/api";
+import { formatFieldLabel } from "@/lib/format";
 import {
   cacheProofBundle,
   cacheTrustState,
@@ -70,6 +72,8 @@ import { IssuerAuthorityCard } from "./IssuerAuthorityCard";
 import { GeoEvidenceCard } from "./GeoEvidenceCard";
 import { CameraQrScanner } from "./CameraQrScanner";
 import { TrustAnchorBadge } from "./TrustAnchorBadge";
+import { PrivacyLockCard } from "./PrivacyLockCard";
+import { BackendWakeBanner } from "./BackendWakeBanner";
 import { MagneticButton } from "./motion/MagneticButton";
 
 export interface CitizenVerifierProps {
@@ -297,10 +301,6 @@ const LOCAL_COPY: Record<
   },
 };
 
-function formatFieldLabel(key: string): string {
-  return key.replace(/_/g, " ").replace(/\b\w/g, (ch) => ch.toUpperCase());
-}
-
 function formatTimestamp(ts: number | null | undefined): string {
   if (!ts) return "—";
   const ms = ts < 1e12 ? ts * 1000 : ts;
@@ -330,6 +330,8 @@ export function CitizenVerifier({
   const [records, setRecords] = useState<RecordSummary[]>([]);
   const [loadingRecords, setLoadingRecords] = useState(true);
   const [recordsError, setRecordsError] = useState<string | null>(null);
+  const [wakeState, setWakeState] = useState<"idle" | "waking" | "failed">("idle");
+  const [wakeElapsed, setWakeElapsed] = useState(0);
 
   const [activeKey, setActiveKey] = useState<string>("");
   const [activeVersion, setActiveVersion] = useState<number | null>(null);
@@ -442,40 +444,75 @@ export function CitizenVerifier({
 
   useEffect(() => {
     let cancelled = false;
+    const ac = new AbortController();
+
+    const applyRecords = (resRecords: RecordSummary[]) => {
+      setRecords(resRecords);
+      setRecordsError(null);
+      setWakeState("idle");
+      setActiveKey((prev) => {
+        if (selectedRecordId) {
+          const match = resRecords.find(
+            (r) =>
+              r.record_id === selectedRecordId &&
+              (!selectedDept || r.dept === selectedDept)
+          );
+          if (match) return makeRecordKey(match.dept, match.record_id);
+        }
+        if (
+          prev &&
+          resRecords.some((r) => makeRecordKey(r.dept, r.record_id) === prev)
+        ) {
+          return prev;
+        }
+        if (resRecords.length > 0) {
+          return makeRecordKey(resRecords[0].dept, resRecords[0].record_id);
+        }
+        return "";
+      });
+    };
+
     (async () => {
       try {
         const res = await getRecords();
         if (cancelled) return;
-        setRecords(res.records);
-        setRecordsError(null);
-        setActiveKey((prev) => {
-          if (selectedRecordId) {
-            const match = res.records.find(
-              (r) =>
-                r.record_id === selectedRecordId &&
-                (!selectedDept || r.dept === selectedDept)
-            );
-            if (match) return makeRecordKey(match.dept, match.record_id);
-          }
-          if (
-            prev &&
-            res.records.some((r) => makeRecordKey(r.dept, r.record_id) === prev)
-          ) {
-            return prev;
-          }
-          if (res.records.length > 0) {
-            return makeRecordKey(res.records[0].dept, res.records[0].record_id);
-          }
-          return "";
-        });
+        applyRecords(res.records);
       } catch (err) {
-        if (!cancelled) setRecordsError(getFriendlyErrorMessage(err));
+        if (cancelled) return;
+        if (typeof navigator !== "undefined" && navigator.onLine !== false) {
+          setWakeState("waking");
+          setWakeElapsed(0);
+          const ready = await waitForBackendReady({
+            signal: ac.signal,
+            onAttempt: (_, elapsed) => {
+              if (!cancelled) setWakeElapsed(elapsed);
+            },
+          });
+          if (cancelled) return;
+          if (ready) {
+            try {
+              const retryRes = await getRecords();
+              if (!cancelled) applyRecords(retryRes.records);
+            } catch (retryErr) {
+              if (!cancelled) {
+                setWakeState("failed");
+                setRecordsError(getFriendlyErrorMessage(retryErr));
+              }
+            }
+          } else {
+            setWakeState("failed");
+            setRecordsError(getFriendlyErrorMessage(err));
+          }
+        } else {
+          setRecordsError(getFriendlyErrorMessage(err));
+        }
       } finally {
         if (!cancelled) setLoadingRecords(false);
       }
     })();
     return () => {
       cancelled = true;
+      ac.abort();
     };
   }, [selectedDept, selectedRecordId]);
 
@@ -1127,7 +1164,17 @@ export function CitizenVerifier({
 
         {/* Tactile Record List */}
         <div className="flex-1 overflow-y-auto p-2.5">
-          {recordsError ? (
+          {wakeState !== "idle" && records.length === 0 ? (
+            <BackendWakeBanner
+              compact
+              status={wakeState}
+              elapsedSec={wakeElapsed}
+              onRetry={() => {
+                setWakeState("idle");
+                void refreshRecords();
+              }}
+            />
+          ) : recordsError ? (
             <div className="rounded-2xl border border-[#FF3B30]/30 bg-[#FF3B30]/10 p-3 text-xs text-[#B42318]">
               <p className="font-bold">{c.errorTitle}</p>
               <p className="mt-0.5">{recordsError}</p>
@@ -1388,88 +1435,17 @@ export function CitizenVerifier({
                         </div>
                       </div>
                     ) : !proof.pii_unlocked ? (
-                      <div className="mt-5 space-y-3 rounded-2xl border border-[#0B2E22]/15 bg-[#FAF9F6] p-4 sm:p-5">
-                        <div className="flex items-start gap-3">
-                          <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-[#0B2E22] text-[#E1FF04]">
-                            <Lock className="h-5 w-5" />
-                          </div>
-                          <div>
-                            <h3 className="font-display text-sm font-extrabold text-[#0B2E22]">
-                              Citizen Privacy Lock Active — Public Proof Verified Without Exposing PII
-                            </h3>
-                            <p className="mt-1 text-xs leading-relaxed text-[#0B2E22]/70">
-                              Zero personal data in the public log; encrypted vault fields require the citizen&apos;s QR holder token or issuing officer.
-                            </p>
-                          </div>
-                        </div>
-
-                        <div className="flex flex-col gap-2 sm:flex-row">
-                          <input
-                            type="text"
-                            value={holderTokenInput}
-                            onChange={(e) => setHolderTokenInput(e.target.value)}
-                            placeholder="Paste citizen QR holder token (h=…)"
-                            aria-label="Citizen QR holder token"
-                            className="flex-1 rounded-full border border-[#0B2E22]/15 bg-white px-4 py-2 font-mono text-xs font-semibold text-[#0B2E22] placeholder:text-[#0B2E22]/40 focus:border-[#0B2E22] focus:outline-none"
-                          />
-                          <button
-                            type="button"
-                            disabled={unlockBusy || !holderTokenInput.trim()}
-                            onClick={() => void handleUnlockWithToken(holderTokenInput)}
-                            className="inline-flex cursor-pointer items-center justify-center gap-1.5 rounded-full bg-[#0B2E22] px-4 py-2 text-xs font-extrabold text-[#E1FF04] transition hover:bg-[#144333] disabled:opacity-50"
-                          >
-                            {unlockBusy ? (
-                              <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                            ) : (
-                              <Lock className="h-3.5 w-3.5" />
-                            )}
-                            Unlock Fields
-                          </button>
-                        </div>
-
-                        {proof.is_demo_seeded && (
-                          <div className="flex flex-wrap items-center gap-2 pt-0.5">
-                            <button
-                              type="button"
-                              disabled={unlockBusy}
-                              onClick={() => void handleDemoUnlock()}
-                              className="inline-flex cursor-pointer items-center gap-1.5 rounded-full bg-[#E1FF04] px-3.5 py-1.5 text-xs font-extrabold text-[#0B2E22] transition hover:bg-[#0B2E22] hover:text-[#E1FF04] disabled:opacity-50"
-                            >
-                              {unlockBusy ? (
-                                <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                              ) : (
-                                <QrCode className="h-3.5 w-3.5" />
-                              )}
-                              Simulate Citizen Presenting QR Token (Demo)
-                            </button>
-                            <span className="text-[10.5px] font-medium text-[#0B2E22]/55">
-                              Synthetic seeded records only
-                            </span>
-                          </div>
-                        )}
-
-                        {unlockError && (
-                          <p className="text-xs font-bold text-[#B42318]">{unlockError}</p>
-                        )}
-
-                        {proof.field_hashes && Object.keys(proof.field_hashes).length > 0 && (
-                          <div className="border-t border-[#0B2E22]/8 pt-3">
-                            <p className="font-mono text-[10px] font-bold uppercase tracking-wider text-[#0B2E22]/55">
-                              Public Salted Field Commitments ({Object.keys(proof.field_hashes).length} hashed, 0 bytes plaintext)
-                            </p>
-                            <div className="mt-2 flex flex-wrap gap-1.5">
-                              {Object.entries(proof.field_hashes).map(([k, h]) => (
-                                <span
-                                  key={k}
-                                  title={h}
-                                  className="rounded-full border border-[#0B2E22]/10 bg-white px-2.5 py-0.5 font-mono text-[10px] font-semibold text-[#0B2E22]/75"
-                                >
-                                  {formatFieldLabel(k)}: {h.slice(0, 8)}…
-                                </span>
-                              ))}
-                            </div>
-                          </div>
-                        )}
+                      <div className="mt-5">
+                        <PrivacyLockCard
+                          tokenInput={holderTokenInput}
+                          onTokenInputChange={setHolderTokenInput}
+                          onUnlock={(tok) => void handleUnlockWithToken(tok)}
+                          onDemoUnlock={() => void handleDemoUnlock()}
+                          isDemoSeeded={proof.is_demo_seeded}
+                          busy={unlockBusy}
+                          error={unlockError}
+                          fieldHashes={proof.field_hashes}
+                        />
                       </div>
                     ) : proof.fields && Object.keys(proof.fields).length > 0 ? (
                       <dl className="mt-5 grid grid-cols-1 gap-3 sm:grid-cols-2">

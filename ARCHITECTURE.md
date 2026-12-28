@@ -53,7 +53,19 @@ All endpoints return JSON. CORS enabled for `http://localhost:3000` and `http://
 - `POST /api/redteam/fuzz` — Run live randomized attack fuzzer (`trials`: default 320 for instant UI response, configurable up to 1600) returning Sakshi % vs Naive % + per-class breakdown.
 - `POST /api/benchmark/run` — Run live 1,00,000-record RFC 6962 benchmark (`records`: default 100000) returning exact build time, avg/p99/max verification ms, proof bytes, and `< 2s` pass verdict.
 
-## 4. Locked Frontend Design System & 5-Tab Navigation (`frontend/`)
+## 5. Phase 1–3 Hardening & Production Architecture Extensions
+- **Persisted Encrypted Key Lifecycle (`backend/storage/db.py` `signing_keys`):** Ed25519 signing keys are AES-256-GCM wrapped using a key derived from `SAKSHI_KEY_SEED` and persisted immediately on rotation/revocation so restarts preserve key history.
+- **Per-Record Holder Capability Token (`record_holder_tokens`):** Each record gets a 128-bit URL-safe `holder_token` (SHA-256 hash stored for constant-time comparison; AES-256-GCM encrypted copy for issuing/demo retrieval). Anonymous `/api/record/proof` and `/api/verify/online` return `pii_unlocked: false`, `fields: null`, and `geo_evidence.image_data_url: null` while preserving full Merkle, SMT, `field_hashes`, and `issuer_authority` accountability metadata. Printed/shared `/verify` QR links carry `&h=<holder_token>`.
+- **Hash-Locked Geo-Tagged Photo Evidence (`record_geo_meta`):** Optional client-compressed photo (`<= 300 KB`, JPEG/PNG/WebP) with server-verified SHA-256 digest locked in the Merkle commitment; raw photo bytes reside strictly in `dept_vault` and are destroyed on DPDP crypto-shredding.
+- **Standalone External Watchdog (`watchdog/`):** Separate FastAPI microservice sharing zero DB, private keys, or memory with `sakshi-backend`. Polls `/api/log/checkpoint` and `/api/log/consistency` over HTTP, pins keys via `PINNED_LOG_KEYS_JSON` or TOFU, verifies Ed25519 signatures and RFC 6962 consistency proofs, and alerts on rollback, equivocation, key substitution, or broken proofs.
+- **Frontend Trust Anchors & Offline PWA Shell:** `trust-anchors.ts` validates log keys against `NEXT_PUBLIC_PINNED_LOG_KEYS` or browser TOFU pinning (`localStorage`). `public/sw.js` + `manifest.webmanifest` cache `/verify` and static bundles (explicitly bypassing `/api/*`) so `/verify?id=...&cp=...` reloads cleanly in airplane mode.
+- **Input Caps, RBAC & Cold-Start Resilience:** Strict Pydantic caps (`record_id <= 120`, `<= 30` keys, value `<= 2,000` chars, total JSON `<= 20,000` bytes). DB-mutating red-team routes require `CHIEF_ADMIN` (`MH-ADMIN-01` inline login); compute routes (`fuzz`, `benchmark`) remain open with strict caps + concurrency guard. `waitForBackendReady` polls `/api/health` for sleeping Render free-tier instances.
+
+### Production Scaling & Threat Model
+- **Production Scaling:** SQLite → PostgreSQL + Trillian/Tessera sequencer; local wrapped keys → FIPS 140-3 Cloud HSM + Parichay hardware DSC; multi-organization independent `watchdog/` witnesses pinned out-of-band.
+- **Threat Model & Honest Boundaries:** Detects post-issuance modification, deletion, reordering, backdating, post-revocation forgery, key substitution, and split-view equivocation (via gossip/watchdog/federation). Cannot prevent false data or spoofed client GPS/EXIF entered prior to signing.
+
+## 4. Frontend Design System & Navigation (`frontend/`)
 - **Theme:** Clean, trustworthy **Light Civic DPI Theme** (warm alabaster `#F8FAFC`, crisp white cards `#FFFFFF`, deep civic navy `#0F172A`, emerald verified green `#15803D`, saffron/amber warning `#D97706`, crimson tamper alert `#DC2626`). No dark hacker templates.
 - **Localization:** Full **English (EN) / हिन्दी (HI) / मराठी (MR)** switcher in top navbar.
 - **Guided 2-Minute Judge Story Mode:** Toggleable top walkthrough bar guiding non-technical judges step-by-step through all 6 proof moments (Issue → Verify & Visual Tree → Offline QR & Gossip → Tamper Attack & Red Tree → Revocation/Key Safety/Privacy → 1L Scale & Federation).

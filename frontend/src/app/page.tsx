@@ -13,10 +13,12 @@ import {
 import {
   getFederationStatus,
   getHealth,
+  waitForBackendReady,
   type HealthResponse,
 } from "@/lib/api";
 import { cacheTrustState } from "@/lib/crypto-offline";
 import { useI18n, type Locale } from "@/lib/i18n";
+import { BackendWakeBanner } from "@/components/BackendWakeBanner";
 import { BentoShowcase } from "@/components/BentoShowcase";
 import { CitizenVerifier } from "@/components/CitizenVerifier";
 import { QrGossipWitness } from "@/components/QrGossipWitness";
@@ -45,6 +47,9 @@ export default function Home() {
   const [selectedRecord, setSelectedRecord] = useState<SelectedRecord | null>(null);
   const [health, setHealth] = useState<HealthResponse | null>(null);
   const [healthOffline, setHealthOffline] = useState(false);
+  const [wakeState, setWakeState] = useState<"idle" | "waking" | "failed">("idle");
+  const [wakeElapsed, setWakeElapsed] = useState(0);
+  const [wakeTrigger, setWakeTrigger] = useState(0);
 
   // Lock window scroll only when inside Studio workbench views; keep Showcase smoothly scrollable
   useEffect(() => {
@@ -93,26 +98,66 @@ export default function Home() {
 
   useEffect(() => {
     let active = true;
+    const ac = new AbortController();
+
     const poll = async () => {
       try {
         const h = await syncTrust();
         if (!active) return;
         setHealth(h);
         setHealthOffline(false);
+        setWakeState("idle");
       } catch {
         if (!active) return;
         setHealthOffline(true);
+        // Only run cold-start auto-retry on initial load when browser is online
+        if (typeof navigator !== "undefined" && navigator.onLine !== false) {
+          setWakeState("waking");
+          setWakeElapsed(0);
+          const ok = await waitForBackendReady({
+            signal: ac.signal,
+            onAttempt: (_, elapsed) => {
+              if (active) setWakeElapsed(elapsed);
+            },
+          });
+          if (!active) return;
+          if (ok) {
+            try {
+              const h2 = await syncTrust();
+              if (!active) return;
+              setHealth(h2);
+              setHealthOffline(false);
+              setWakeState("idle");
+            } catch {
+              if (active) setWakeState("failed");
+            }
+          } else {
+            setWakeState("failed");
+          }
+        }
       }
     };
+
     void poll();
     const timer = window.setInterval(() => {
-      void poll();
+      void (async () => {
+        try {
+          const h = await syncTrust();
+          if (!active) return;
+          setHealth(h);
+          setHealthOffline(false);
+          setWakeState("idle");
+        } catch {
+          if (active) setHealthOffline(true);
+        }
+      })();
     }, 10000);
     return () => {
       active = false;
+      ac.abort();
       window.clearInterval(timer);
     };
-  }, [syncTrust]);
+  }, [syncTrust, wakeTrigger]);
 
   const handleNavigate = useCallback(
     (tab: TabId, record?: SelectedRecord) => {
@@ -270,6 +315,18 @@ export default function Home() {
             </div>
           </div>
         </header>
+
+        {/* Cold-start Wake Banner (only when initial load hits sleeping backend) */}
+        {wakeState !== "idle" && health === null && (
+          <div className="mx-auto w-full max-w-[1380px] px-3 pb-2 sm:px-5 lg:px-8">
+            <BackendWakeBanner
+              compact
+              status={wakeState}
+              elapsedSec={wakeElapsed}
+              onRetry={() => setWakeTrigger((n) => n + 1)}
+            />
+          </div>
+        )}
 
         {/* Main Content Stage with Smooth AnimatePresence Transitions */}
         <main

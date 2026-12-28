@@ -670,6 +670,67 @@ export async function getHealth(): Promise<HealthResponse> {
   return request<HealthResponse>("/api/health");
 }
 
+export interface WaitForBackendOptions {
+  maxWaitMs?: number;
+  intervalMs?: number;
+  signal?: AbortSignal;
+  onAttempt?: (attempt: number, elapsedSec: number) => void;
+}
+
+const TRANSIENT_WAKE_STATUSES = new Set([502, 503, 504]);
+
+/**
+ * Poll `/api/health` on Render free-tier cold starts (network / 502 / 503 / 504)
+ * until the backend returns 200 OK or `maxWaitMs` elapses.
+ * Returns immediately with `true` when the backend is already awake.
+ */
+export async function waitForBackendReady({
+  maxWaitMs = 55000,
+  intervalMs = 2500,
+  signal,
+  onAttempt,
+}: WaitForBackendOptions = {}): Promise<boolean> {
+  const start = Date.now();
+  let attempt = 0;
+
+  while (Date.now() - start < maxWaitMs) {
+    if (signal?.aborted) return false;
+    attempt += 1;
+    const elapsedSec = Math.floor((Date.now() - start) / 1000);
+    onAttempt?.(attempt, elapsedSec);
+
+    try {
+      const res = await fetch(`${API_BASE_URL}/api/health`, {
+        cache: "no-store",
+        signal,
+      });
+      if (res.ok) return true;
+      if (!TRANSIENT_WAKE_STATUSES.has(res.status)) return false;
+    } catch {
+      if (signal?.aborted) return false;
+      // Transient network error while cloud container spins up — keep polling
+    }
+
+    const remaining = maxWaitMs - (Date.now() - start);
+    if (remaining <= 0) break;
+    await new Promise<void>((resolve) => {
+      const timer = window.setTimeout(resolve, Math.min(intervalMs, remaining));
+      if (signal) {
+        signal.addEventListener(
+          "abort",
+          () => {
+            window.clearTimeout(timer);
+            resolve();
+          },
+          { once: true }
+        );
+      }
+    });
+  }
+
+  return false;
+}
+
 export async function getKeys(entity?: string): Promise<KeysResponse> {
   return request<KeysResponse>("/api/keys", {}, { entity });
 }
