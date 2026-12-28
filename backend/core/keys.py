@@ -140,6 +140,8 @@ class KeyRegistry:
         reason: str = "Scheduled key rotation",
         seed: Optional[str] = None,
     ) -> KeyRecord:
+        if (entity, new_key_id) in self._records:
+            raise ValueError(f"Key ({entity}, {new_key_id}) already registered")
         old_kid = self._active_key_id.get(entity)
         if old_kid is not None:
             old_rec = self._records[(entity, old_kid)]

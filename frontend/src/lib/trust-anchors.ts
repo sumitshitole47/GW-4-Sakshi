@@ -110,3 +110,33 @@ export function getPinnedLogKeyForOrigin(origin: string): string | null {
   const tofuPins = loadTofuPins();
   return tofuPins[normalizedOrigin] ?? null;
 }
+
+/**
+ * Check a candidate key (e.g., carried inside an untrusted offline bundle)
+ * against existing BUILD_PINNED or TOFU_PINNED anchors WITHOUT creating a new pin.
+ */
+export function checkExistingTrustAnchor(
+  origin: string,
+  candidateKeyHex: string
+): { status: "BUILD_PINNED" | "TOFU_PINNED" | "MISMATCH" | "UNPINNED"; expectedHex?: string } {
+  const normalizedOrigin = origin.trim();
+  const observed = candidateKeyHex.trim().toLowerCase();
+
+  const buildPins = getBuildPinnedKeys();
+  const buildExpected = buildPins[normalizedOrigin];
+  if (buildExpected) {
+    return observed === buildExpected
+      ? { status: "BUILD_PINNED", expectedHex: buildExpected }
+      : { status: "MISMATCH", expectedHex: buildExpected };
+  }
+
+  const tofuPins = loadTofuPins();
+  const tofuExpected = tofuPins[normalizedOrigin];
+  if (tofuExpected) {
+    return observed === tofuExpected
+      ? { status: "TOFU_PINNED", expectedHex: tofuExpected }
+      : { status: "MISMATCH", expectedHex: tofuExpected };
+  }
+
+  return { status: "UNPINNED" };
+}

@@ -213,3 +213,19 @@ def test_5mb_field_payload_rejected(client):
         },
     )
     assert too_many_keys.status_code in (400, 422)
+
+
+def test_duplicate_rotate_key_preserves_old_active_key():
+    from core.keys import KeyRegistry
+
+    reg = KeyRegistry()
+    reg.generate_and_register("REV-LAND", "k1", created_at=100, seed="seed-k1")
+    with pytest.raises(ValueError, match="already registered"):
+        reg.rotate_key("REV-LAND", "k1", rotated_at=200, revoke_old=True, reason="dup test")
+
+    old_rec = reg.get_key_record("REV-LAND", "k1")
+    assert old_rec is not None
+    assert old_rec.is_active is True
+    assert old_rec.revoked_at is None
+    kid, _ = reg.get_active_signing_key("REV-LAND")
+    assert kid == "k1"

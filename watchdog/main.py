@@ -9,11 +9,14 @@ consistency proofs across every tree growth.
 """
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import json
+import logging
 import os
 import threading
 import time
+from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Sequence
 
@@ -23,9 +26,14 @@ from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
 from fastapi import FastAPI, Query
 from fastapi.middleware.cors import CORSMiddleware
 
+logger = logging.getLogger("sakshi.watchdog")
+
 DEFAULT_TARGET_URL = "http://127.0.0.1:8000"
 DEFAULT_ORIGINS = ("sakshi.in/mh-revenue", "sakshi.in/ka-revenue")
 DEFAULT_STATE_PATH = Path(__file__).resolve().parent / "data" / "watchdog_state.json"
+DEFAULT_POLL_INTERVAL_SECONDS = 300
+MIN_POLL_INTERVAL_SECONDS = 15
+INITIAL_POLL_DELAY_SECONDS = 5
 EMPTY_ROOT = hashlib.sha256(b"").digest()
 MAX_HISTORY = 50
 
@@ -144,6 +152,8 @@ class WatchdogService:
         origins: Sequence[str],
         pinned_keys: Optional[Dict[str, str]] = None,
         transport: Optional[httpx.BaseTransport] = None,
+        auto_poll_enabled: bool = True,
+        poll_interval_seconds: int = DEFAULT_POLL_INTERVAL_SECONDS,
     ) -> None:
         self.target_url = target_url.rstrip("/")
         self.state_path = Path(state_path)
@@ -153,6 +163,8 @@ class WatchdogService:
             k: v.lower() for k, v in (pinned_keys or {}).items()
         }
         self.pinned_mode = "env_pinned" if self.env_pinned_keys else "tofu_pinned"
+        self.auto_poll_enabled = bool(auto_poll_enabled)
+        self.poll_interval_seconds = max(MIN_POLL_INTERVAL_SECONDS, int(poll_interval_seconds))
         self._transport = transport
         self._lock = threading.RLock()
         self.state: Dict[str, Any] = self._load_state()
@@ -161,6 +173,7 @@ class WatchdogService:
         return {
             "pinned_keys": {},
             "verified_checkpoints": {},
+            "active_alerts": {},
             "alerts": [],
             "audit_history": [],
             "last_check_at": None,
@@ -174,6 +187,8 @@ class WatchdogService:
             if isinstance(data, dict):
                 base = self._default_state()
                 base.update(data)
+                if not isinstance(base.get("active_alerts"), dict):
+                    base["active_alerts"] = {}
                 return base
         except Exception:
             pass
@@ -190,12 +205,21 @@ class WatchdogService:
             "alert": alert_type,
             "detail": detail,
             "detected_at": int(time.time()),
+            "resolved_at": None,
             **(extra or {}),
         }
         self.state["alerts"].append(alert)
         if len(self.state["alerts"]) > MAX_HISTORY:
             self.state["alerts"] = self.state["alerts"][-MAX_HISTORY:]
+        self.state["active_alerts"][origin] = alert
         return alert
+
+    def _resolve_origin_alerts(self, origin: str, resolved_at: int) -> None:
+        if origin in self.state["active_alerts"]:
+            del self.state["active_alerts"][origin]
+        for item in self.state["alerts"]:
+            if item.get("origin") == origin and item.get("resolved_at") is None:
+                item["resolved_at"] = resolved_at
 
     def _append_history(self, entry: Dict[str, Any]) -> None:
         self.state["audit_history"].append(entry)
@@ -204,27 +228,40 @@ class WatchdogService:
 
     def health(self) -> Dict[str, Any]:
         with self._lock:
+            active_count = len(self.state.get("active_alerts", {}))
             return {
                 "status": "ok",
+                "current_status": "ALERT" if active_count else "HEALTHY",
                 "mode": "independent-external",
                 "target_url": self.target_url,
                 "pinned_mode": self.pinned_mode,
+                "auto_poll_enabled": self.auto_poll_enabled,
+                "poll_interval_seconds": self.poll_interval_seconds,
                 "last_check_at": self.state.get("last_check_at"),
+                "active_alert_count": active_count,
                 "alert_count": len(self.state.get("alerts", [])),
             }
 
     def status(self) -> Dict[str, Any]:
         with self._lock:
             alerts = list(self.state.get("alerts", []))
+            active_alerts = list(self.state.get("active_alerts", {}).values())
+            current_status = "ALERT" if active_alerts else "HEALTHY"
             return {
-                "status": "ALERT" if alerts else "HEALTHY",
+                "status": current_status,
+                "current_status": current_status,
                 "mode": "independent-external",
                 "target_url": self.target_url,
                 "pinned_mode": self.pinned_mode,
+                "auto_poll_enabled": self.auto_poll_enabled,
+                "poll_interval_seconds": self.poll_interval_seconds,
                 "origins": list(self.origins),
                 "pinned_keys": dict(self.state.get("pinned_keys", {})),
                 "verified_checkpoints": dict(self.state.get("verified_checkpoints", {})),
+                "active_alerts": active_alerts,
+                "active_alert_count": len(active_alerts),
                 "alerts": alerts,
+                "alert_history": alerts,
                 "alert_count": len(alerts),
                 "audit_history": list(self.state.get("audit_history", []))[-MAX_HISTORY:],
                 "last_check_at": self.state.get("last_check_at"),
@@ -397,7 +434,8 @@ class WatchdogService:
                     self._append_history(result)
                     return result
 
-        # Record newly verified checkpoint
+        # Record newly verified checkpoint & resolve any prior active alert for this origin
+        self._resolve_origin_alerts(origin, now)
         self.state["verified_checkpoints"][origin] = {
             "origin": origin,
             "key_id": key_id,
@@ -436,17 +474,32 @@ class WatchdogService:
             self.state["last_check_at"] = int(time.time())
             self._save_state()
             all_ok = all(r["ok"] for r in results)
+            active_alerts = list(self.state.get("active_alerts", {}).values())
+            current_status = "ALERT" if active_alerts else "HEALTHY"
             return {
                 "ok": all_ok,
-                "status": "ALERT" if self.state["alerts"] else "HEALTHY",
+                "status": current_status,
+                "current_status": current_status,
                 "mode": "independent-external",
                 "pinned_mode": self.pinned_mode,
+                "auto_poll_enabled": self.auto_poll_enabled,
+                "poll_interval_seconds": self.poll_interval_seconds,
                 "results": results,
+                "active_alerts": active_alerts,
+                "active_alert_count": len(active_alerts),
                 "alerts": list(self.state["alerts"]),
+                "alert_history": list(self.state["alerts"]),
                 "alert_count": len(self.state["alerts"]),
                 "verified_checkpoints": dict(self.state["verified_checkpoints"]),
                 "last_check_at": self.state["last_check_at"],
             }
+
+
+def _env_bool(name: str, default: bool) -> bool:
+    raw = os.getenv(name)
+    if raw is None:
+        return default
+    return raw.strip().lower() in ("1", "true", "yes", "on")
 
 
 def create_app(
@@ -455,6 +508,8 @@ def create_app(
     origins: Optional[Sequence[str]] = None,
     pinned_keys: Optional[Dict[str, str]] = None,
     transport: Optional[httpx.BaseTransport] = None,
+    auto_poll: Optional[bool] = None,
+    poll_interval_seconds: Optional[int] = None,
 ) -> FastAPI:
     resolved_target = target_url or os.getenv("SAKSHI_TARGET_URL", DEFAULT_TARGET_URL)
     resolved_state = Path(state_path or os.getenv("WATCHDOG_STATE_PATH", str(DEFAULT_STATE_PATH)))
@@ -465,6 +520,15 @@ def create_app(
     resolved_pins = pinned_keys if pinned_keys is not None else _parse_pinned_keys(
         os.getenv("PINNED_LOG_KEYS_JSON")
     )
+    resolved_auto_poll = _env_bool("WATCHDOG_AUTO_POLL", True) if auto_poll is None else bool(auto_poll)
+    if poll_interval_seconds is not None:
+        resolved_interval = max(MIN_POLL_INTERVAL_SECONDS, int(poll_interval_seconds))
+    else:
+        try:
+            raw_interval = int(os.getenv("WATCHDOG_POLL_INTERVAL_SECONDS", str(DEFAULT_POLL_INTERVAL_SECONDS)))
+        except ValueError:
+            raw_interval = DEFAULT_POLL_INTERVAL_SECONDS
+        resolved_interval = max(MIN_POLL_INTERVAL_SECONDS, raw_interval)
 
     service = WatchdogService(
         target_url=resolved_target,
@@ -472,12 +536,44 @@ def create_app(
         origins=resolved_origins,
         pinned_keys=resolved_pins,
         transport=transport,
+        auto_poll_enabled=resolved_auto_poll,
+        poll_interval_seconds=resolved_interval,
     )
+
+    @asynccontextmanager
+    async def lifespan(_: FastAPI):
+        task: Optional[asyncio.Task[None]] = None
+
+        async def _poll_loop() -> None:
+            try:
+                await asyncio.sleep(INITIAL_POLL_DELAY_SECONDS)
+                while True:
+                    try:
+                        await asyncio.to_thread(service.poll)
+                    except Exception as exc:
+                        logger.warning("Background watchdog poll failed: %s", exc)
+                    await asyncio.sleep(service.poll_interval_seconds)
+            except asyncio.CancelledError:
+                logger.info("Watchdog background poll loop stopped.")
+                raise
+
+        if service.auto_poll_enabled:
+            task = asyncio.create_task(_poll_loop())
+        try:
+            yield
+        finally:
+            if task is not None:
+                task.cancel()
+                try:
+                    await task
+                except asyncio.CancelledError:
+                    pass
 
     watchdog_app = FastAPI(
         title="SAKSHI Independent Watchdog",
         version="1.0.0",
         description="Zero-shared-infrastructure external witness node for SAKSHI transparency logs.",
+        lifespan=lifespan,
     )
 
     raw_cors = os.getenv("CORS_ORIGINS", "http://localhost:3000,http://127.0.0.1:3000")

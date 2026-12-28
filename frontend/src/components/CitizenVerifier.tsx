@@ -75,6 +75,10 @@ import { TrustAnchorBadge } from "./TrustAnchorBadge";
 import { PrivacyLockCard } from "./PrivacyLockCard";
 import { BackendWakeBanner } from "./BackendWakeBanner";
 import { MagneticButton } from "./motion/MagneticButton";
+import {
+  checkExistingTrustAnchor,
+  getPinnedLogKeyForOrigin,
+} from "@/lib/trust-anchors";
 
 export interface CitizenVerifierProps {
   selectedRecordId?: string | null;
@@ -762,8 +766,13 @@ export function CitizenVerifier({
   };
 
   const lookupCachedLogKey = useCallback(
-    (cp: OfflineCheckpoint, explicitHex?: string): string | null => {
-      if (explicitHex && /^[0-9a-fA-F]{64}$/.test(explicitHex)) return explicitHex;
+    (cp: OfflineCheckpoint): string | null => {
+      // Strictly prefer build-pinned or previously browser-pinned trust anchors;
+      // NEVER accept an unpinned key supplied inside an offline bundle.
+      const pinned = getPinnedLogKeyForOrigin(cp.origin);
+      if (pinned && /^[0-9a-fA-F]{64}$/.test(pinned)) {
+        return pinned;
+      }
       const cache = loadCachedTrustState();
       return (
         cache.keys[`${cp.origin}:${cp.key_id}`] ??
@@ -878,7 +887,31 @@ export function CitizenVerifier({
         throw new Error(t("offline.resultFail"));
       }
       const cp = parsed.checkpoint;
-      const pubKey = lookupCachedLogKey(cp, parsed.log_public_key_hex);
+      if (
+        typeof parsed.log_public_key_hex === "string" &&
+        parsed.log_public_key_hex.trim().length > 0
+      ) {
+        const anchorCheck = checkExistingTrustAnchor(
+          cp.origin,
+          parsed.log_public_key_hex
+        );
+        if (anchorCheck.status === "MISMATCH") {
+          setOfflineOutcome({
+            ok: false,
+            ms: performance.now() - t0,
+            mode: "bundle",
+            checkpointOk: false,
+            inclusionOk: false,
+            message:
+              "UNTRUSTED SIGNING KEY — Bundle key does not match pinned trust anchor",
+            origin: cp.origin,
+            size: cp.size,
+          });
+          return;
+        }
+      }
+
+      const pubKey = lookupCachedLogKey(cp);
       if (!pubKey) {
         const ms = performance.now() - t0;
         setOfflineOutcome({
@@ -888,6 +921,23 @@ export function CitizenVerifier({
           checkpointOk: false,
           inclusionOk: false,
           message: t("offline.noCachedKeys"),
+          origin: cp.origin,
+          size: cp.size,
+        });
+        return;
+      }
+
+      // Guard against a cached key that disagrees with a pinned anchor
+      const cachedAnchorCheck = checkExistingTrustAnchor(cp.origin, pubKey);
+      if (cachedAnchorCheck.status === "MISMATCH") {
+        setOfflineOutcome({
+          ok: false,
+          ms: performance.now() - t0,
+          mode: "bundle",
+          checkpointOk: false,
+          inclusionOk: false,
+          message:
+            "UNTRUSTED SIGNING KEY — Bundle key does not match pinned trust anchor",
           origin: cp.origin,
           size: cp.size,
         });

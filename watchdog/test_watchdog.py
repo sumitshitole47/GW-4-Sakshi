@@ -129,10 +129,14 @@ def test_1_tofu_pin_and_honest_growth(tmp_path: Path) -> None:
         origins=[ORIGIN],
         pinned_keys={},
         transport=_make_mock_transport(state),
+        auto_poll=False,
     )
     with TestClient(app) as client:
         h = client.get("/api/watchdog/health").json()
         assert h["status"] == "ok"
+        assert h["current_status"] == "HEALTHY"
+        assert h["auto_poll_enabled"] is False
+        assert h["poll_interval_seconds"] == 300
         assert h["mode"] == "independent-external"
         assert h["pinned_mode"] == "tofu_pinned"
 
@@ -175,6 +179,7 @@ def test_2_detects_fork_rollback_broken_consistency_and_key_swap(tmp_path: Path)
         origins=[ORIGIN],
         pinned_keys={ORIGIN: _pub_hex(priv)},
         transport=_make_mock_transport(state),
+        auto_poll=False,
     )
     with TestClient(app) as client:
         assert client.get("/api/watchdog/health").json()["pinned_mode"] == "env_pinned"
@@ -209,4 +214,58 @@ def test_2_detects_fork_rollback_broken_consistency_and_key_swap(tmp_path: Path)
         assert p_key["ok"] is False
         assert p_key["results"][0]["alert"] == "KEY_SUBSTITUTION"
         assert p_key["status"] == "ALERT"
+        assert p_key["current_status"] == "ALERT"
+        assert p_key["active_alert_count"] == 1
         assert p_key["alert_count"] == 4
+
+
+def test_3_alert_recovery_returns_healthy_and_keeps_history(tmp_path: Path) -> None:
+    priv = Ed25519PrivateKey.generate()
+    log = FakeMerkleLog()
+    for i in range(5):
+        log.append(f"leaf-{i}".encode())
+    clean_cp = _sign_cp(priv, 5, log.root().hex(), 1_767_000_100)
+    state = {
+        "log": log,
+        "public_key_hex": _pub_hex(priv),
+        "checkpoint": clean_cp,
+    }
+
+    app = wd_main.create_app(
+        target_url="https://sakshi.test",
+        state_path=tmp_path / "wd_recover.json",
+        origins=[ORIGIN],
+        pinned_keys={ORIGIN: _pub_hex(priv)},
+        transport=_make_mock_transport(state),
+        auto_poll=False,
+    )
+    with TestClient(app) as client:
+        # 1. Clean initial poll
+        p1 = client.post("/api/watchdog/poll").json()
+        assert p1["current_status"] == "HEALTHY"
+        assert p1["active_alert_count"] == 0
+
+        # 2. Trigger split-view alert
+        state["checkpoint"] = _sign_cp(priv, 5, hashlib.sha256(b"bad-root").hexdigest(), 1_767_000_110)
+        p2 = client.post("/api/watchdog/poll").json()
+        assert p2["ok"] is False
+        assert p2["current_status"] == "ALERT"
+        assert p2["active_alert_count"] == 1
+        assert len(p2["alerts"]) == 1
+        assert p2["alerts"][0]["resolved_at"] is None
+
+        # 3. Restore clean checkpoint -> current_status returns to HEALTHY while alert remains in history with resolved_at
+        state["checkpoint"] = clean_cp
+        p3 = client.post("/api/watchdog/poll").json()
+        assert p3["ok"] is True
+        assert p3["current_status"] == "HEALTHY"
+        assert p3["status"] == "HEALTHY"
+        assert p3["active_alert_count"] == 0
+        assert p3["active_alerts"] == []
+        assert len(p3["alert_history"]) == 1
+        assert p3["alert_history"][0]["alert"] == "SPLIT_VIEW_EQUIVOCATION"
+        assert p3["alert_history"][0]["resolved_at"] is not None
+
+        st = client.get("/api/watchdog/status").json()
+        assert st["current_status"] == "HEALTHY"
+        assert st["alert_history"][0]["resolved_at"] is not None
