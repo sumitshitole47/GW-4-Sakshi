@@ -12,7 +12,7 @@ import os
 from typing import Any, Dict, List, Literal, Optional
 
 import qrcode
-from fastapi import Depends, FastAPI, HTTPException, Query, Request
+from fastapi import Depends, FastAPI, Header, HTTPException, Query, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse, Response
 from pydantic import BaseModel, Field
@@ -312,7 +312,7 @@ def post_issue_record(
             dept=body.dept,
             record_id=body.record_id,
             fields=str_fields,
-            issued_at=body.issued_at,
+            issued_at=None,  # server clock only
             issuer_authority=build_issuer_authority(officer),
             geo_evidence=body.geo_evidence.model_dump() if body.geo_evidence else None,
         )
@@ -345,7 +345,7 @@ def post_correct_record_query(
             record_id=record_id,
             fields=str_fields,
             dept=resolved_dept,
-            issued_at=body.issued_at,
+            issued_at=None,  # server clock only
             issuer_authority=build_issuer_authority(officer),
             geo_evidence=body.geo_evidence.model_dump() if body.geo_evidence else None,
         )
@@ -367,7 +367,7 @@ def post_revoke_record_query(
             record_id=record_id,
             reason=req.reason,
             dept=resolved_dept,
-            issued_at=req.issued_at,
+            issued_at=None,
             issuer_authority=build_issuer_authority(officer),
         )
     )
@@ -434,7 +434,7 @@ def post_correct_record(
             record_id=record_id,
             fields=str_fields,
             dept=resolved_dept,
-            issued_at=body.issued_at,
+            issued_at=None,  # server clock only
             issuer_authority=build_issuer_authority(officer),
             geo_evidence=body.geo_evidence.model_dump() if body.geo_evidence else None,
         )
@@ -456,7 +456,7 @@ def post_revoke_record(
             record_id=record_id,
             reason=req.reason,
             dept=resolved_dept,
-            issued_at=req.issued_at,
+            issued_at=None,
             issuer_authority=build_issuer_authority(officer),
         )
     )
@@ -565,7 +565,13 @@ def post_federation_anchor(
 # Judge Red-Team Lab & Scale Benchmark
 # ---------------------------------------------------------------------------
 @app.post("/api/redteam/attack")
-def post_redteam_attack(body: RedTeamAttackRequest) -> Dict[str, Any]:
+def post_redteam_attack(
+    body: RedTeamAttackRequest,
+    authorization: Optional[str] = Header(default=None),
+) -> Dict[str, Any]:
+    # split_view_fork leaves the database untouched; every other attack mutates it.
+    if body.attack_type != "split_view_fork":
+        require_admin(get_current_officer(authorization))
     return engine.run_redteam_attack(
         attack_type=body.attack_type,
         target_record_id=body.target_record_id,
@@ -573,18 +579,21 @@ def post_redteam_attack(body: RedTeamAttackRequest) -> Dict[str, Any]:
 
 
 @app.post("/api/redteam/restore")
-def post_redteam_restore() -> Dict[str, Any]:
+def post_redteam_restore(officer: Dict[str, Any] = Depends(get_current_officer)) -> Dict[str, Any]:
+    require_admin(officer)
     return engine.restore_clean_state()
 
 
 @app.post("/api/redteam/fuzz")
-def post_redteam_fuzz(body: Optional[FuzzRequest] = None) -> Dict[str, Any]:
+def post_redteam_fuzz(body: Optional[FuzzRequest] = None, officer: Dict[str, Any] = Depends(get_current_officer)) -> Dict[str, Any]:
+    require_admin(officer)
     req = body or FuzzRequest()
     return run_suite(attack_trials=req.trials, honest_trials=req.honest_trials)
 
 
 @app.post("/api/benchmark/run")
-def post_benchmark_run(body: Optional[BenchmarkRequest] = None) -> Dict[str, Any]:
+def post_benchmark_run(body: Optional[BenchmarkRequest] = None, officer: Dict[str, Any] = Depends(get_current_officer)) -> Dict[str, Any]:
+    require_admin(officer)
     req = body or BenchmarkRequest()
     return run_benchmark(n=req.records, probes=req.probes)
 

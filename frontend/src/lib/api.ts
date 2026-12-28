@@ -977,13 +977,13 @@ export async function runRedTeamAttack(
       attack_type: attackType,
       target_record_id: targetRecordId,
     }),
-  });
+  }, undefined, true);
 }
 
 export async function restoreRedTeamState(): Promise<RedTeamRestoreResponse> {
   return request<RedTeamRestoreResponse>("/api/redteam/restore", {
     method: "POST",
-  });
+  }, undefined, true);
 }
 
 export async function runRedTeamFuzz(
@@ -996,7 +996,7 @@ export async function runRedTeamFuzz(
       trials,
       honest_trials: honestTrials,
     }),
-  });
+  }, undefined, true);
 }
 
 export async function runBenchmark(
@@ -1009,7 +1009,7 @@ export async function runBenchmark(
       records,
       probes,
     }),
-  });
+  }, undefined, true);
 }
 
 export function getQrPngUrl(payload: string): string {

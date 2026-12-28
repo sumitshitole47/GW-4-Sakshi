@@ -10,6 +10,8 @@ import binascii
 import hashlib
 import json
 import math
+import os
+import secrets
 import threading
 import time
 from pathlib import Path
@@ -234,12 +236,21 @@ class NaiveChecker:
         }
 
 
+def _local_key_seed(db_path: Path) -> str:
+    """Random seed kept beside the database so local records still verify after a restart."""
+    seed_file = db_path.with_name(db_path.name + ".keyseed")
+    if not seed_file.exists():
+        seed_file.write_text(secrets.token_hex(32))
+    return seed_file.read_text().strip()
+
+
 class SakshiEngine:
     """Thread-safe coordinator for Sakshi dual-state transparency logs."""
 
     def __init__(self, db_path: Optional[Path | str] = None, auto_seed: bool = True) -> None:
         self._lock = threading.RLock()
         self.db = SakshiDB(db_path=db_path)
+        self._key_seed = os.getenv("SAKSHI_KEY_SEED") or _local_key_seed(Path(self.db.db_path))
         self.key_registry = KeyRegistry()
         self.logs: Dict[str, MerkleLog] = {
             MH_ORIGIN: MerkleLog(),
@@ -290,13 +301,13 @@ class SakshiEngine:
             f"LOG:{MH_ORIGIN}",
             "mh-log-key-1",
             created_at=key_created_at,
-            seed="sakshi-demo-log-mh-revenue-key-1",
+            seed=f"{self._key_seed}:log-mh-revenue-key-1",
         )
         self.key_registry.generate_and_register(
             f"LOG:{KA_ORIGIN}",
             "ka-log-key-1",
             created_at=key_created_at,
-            seed="sakshi-demo-log-ka-revenue-key-1",
+            seed=f"{self._key_seed}:log-ka-revenue-key-1",
         )
 
         # Department Issuer keys (strictly separate from Log Operator keys)
@@ -306,7 +317,7 @@ class SakshiEngine:
                 dept,
                 f"mh-{slug}-key-1",
                 created_at=key_created_at,
-                seed=f"sakshi-demo-issuer-{slug}-key-1",
+                seed=f"{self._key_seed}:issuer-{slug}-key-1",
             )
         for dept in KA_DEPARTMENTS:
             slug = dept.lower()
@@ -314,7 +325,7 @@ class SakshiEngine:
                 dept,
                 f"ka-{slug}-key-1",
                 created_at=key_created_at,
-                seed=f"sakshi-demo-issuer-{slug}-key-1",
+                seed=f"{self._key_seed}:issuer-{slug}-key-1",
             )
 
     def _init_monitors(self) -> None:

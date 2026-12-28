@@ -43,6 +43,7 @@ SYNTHETIC_PII_NEEDLES = [
 
 @pytest.fixture()
 def client_and_db(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[tuple[TestClient, Path]]:
+    monkeypatch.setenv("SAKSHI_ADMIN_PASSCODE", "sakshi-admin-2027")  # test-only value
     db_path = tmp_path / "sakshi_test.db"
     isolated_engine = SakshiEngine(db_path=db_path, auto_seed=True)
     monkeypatch.setattr(api_main, "engine", isolated_engine)
@@ -304,6 +305,7 @@ def test_6_key_rotation_revocation_preserves_history_and_catches_forgery(
     attack = client.post(
         "/api/redteam/attack",
         json={"attack_type": "post_revocation_forgery"},
+        headers=_login_headers(client, "MH-ADMIN-01", "sakshi-admin-2027"),
     )
     assert attack.status_code == 200
     res = attack.json()
@@ -328,7 +330,7 @@ def test_7_all_six_redteam_attacks_caught_and_restored(
 ) -> None:
     client, _ = client_and_db
 
-    resp = client.post("/api/redteam/attack", json={"attack_type": attack_type})
+    resp = client.post("/api/redteam/attack", json={"attack_type": attack_type}, headers=_login_headers(client, "MH-ADMIN-01", "sakshi-admin-2027"))
     assert resp.status_code == 200
     data = resp.json()
     assert data["attack_type"] == attack_type
@@ -337,7 +339,7 @@ def test_7_all_six_redteam_attacks_caught_and_restored(
     assert data["can_restore"] is True
 
     # Restore clean state after attack
-    restore = client.post("/api/redteam/restore")
+    restore = client.post("/api/redteam/restore", headers=_login_headers(client, "MH-ADMIN-01", "sakshi-admin-2027"))
     assert restore.status_code == 200
     r = restore.json()
     assert r["status"] == "restored"
@@ -373,7 +375,7 @@ def test_8_cross_state_federation_mh_ka_anchors(client_and_db: tuple[TestClient,
 def test_9_benchmark_run_10k_passes_under_2s(client_and_db: tuple[TestClient, Path]) -> None:
     client, _ = client_and_db
 
-    resp = client.post("/api/benchmark/run", json={"records": 10000, "probes": 100})
+    resp = client.post("/api/benchmark/run", json={"records": 10000, "probes": 100}, headers=_login_headers(client, "MH-ADMIN-01", "sakshi-admin-2027"))
     assert resp.status_code == 200
     b = resp.json()
     assert b["records"] == 10000
@@ -408,7 +410,7 @@ def test_rbac_auth_lifecycle_and_dept_isolation(client_and_db: tuple[TestClient,
     # Demo officers list is public
     demo = client.get("/api/auth/demo-officers")
     assert demo.status_code == 200
-    assert demo.json()["count"] == 5
+    assert demo.json()["count"] == 4
 
     # Wrong passcode rejected
     bad_login = client.post("/api/auth/login", json={"officer_id": "MH-REV-01", "passcode": "wrong-pass"})

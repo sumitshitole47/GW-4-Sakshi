@@ -12,6 +12,7 @@ import hashlib
 import hmac
 import json
 import os
+import secrets
 import time
 from typing import Any, Dict, List, Optional
 
@@ -20,8 +21,13 @@ from fastapi import Header, HTTPException
 TOKEN_TTL_SECONDS = 24 * 60 * 60  # 24 hours
 
 
+# Used only when SAKSHI_AUTH_SECRET is unset; sessions then end on restart.
+_EPHEMERAL_SECRET = secrets.token_bytes(32)
+
+
 def _get_auth_secret() -> bytes:
-    return os.getenv("SAKSHI_AUTH_SECRET", "sakshi-incursion-2027-demo-secret").encode("utf-8")
+    configured = os.getenv("SAKSHI_AUTH_SECRET")
+    return configured.encode("utf-8") if configured else _EPHEMERAL_SECRET
 
 
 DEMO_OFFICERS: List[Dict[str, Any]] = [
@@ -83,7 +89,6 @@ DEMO_OFFICERS: List[Dict[str, Any]] = [
     },
     {
         "officer_id": "MH-ADMIN-01",
-        "passcode": "sakshi-admin-2027",
         "name": "Dr. Anjali Rao",
         "title": "Chief Nodal Officer (All Depts + Keys)",
         "designation": "Chief Nodal Officer (State Digital Trust Cell)",
@@ -167,7 +172,12 @@ def public_officer_dict(officer: Dict[str, Any], include_demo_passcode: bool = F
 
 
 def list_demo_officers() -> List[Dict[str, Any]]:
-    return [public_officer_dict(o, include_demo_passcode=True) for o in DEMO_OFFICERS]
+    # The admin account is never advertised.
+    return [
+        public_officer_dict(o, include_demo_passcode=True)
+        for o in DEMO_OFFICERS
+        if o["role"] != "CHIEF_ADMIN"
+    ]
 
 
 def _b64url_encode(raw: bytes) -> str:
@@ -205,9 +215,16 @@ def authenticate_officer(officer_id: str, passcode: str) -> Dict[str, Any]:
     normalized_id = officer_id.strip().upper()
     record = _OFFICERS_BY_ID.get(normalized_id)
     # Constant-time comparison even when officer_id is unknown
-    expected_passcode = record["passcode"] if record is not None else "__invalid__"
-    matches = hmac.compare_digest(passcode.encode("utf-8"), expected_passcode.encode("utf-8"))
-    if record is None or not matches:
+    expected_passcode = None
+    if record is not None:
+        # Admin passcode comes only from the environment; unset means admin login is off.
+        expected_passcode = (
+            os.getenv("SAKSHI_ADMIN_PASSCODE") if record["role"] == "CHIEF_ADMIN" else record["passcode"]
+        )
+    matches = hmac.compare_digest(
+        passcode.encode("utf-8"), (expected_passcode or "__invalid__").encode("utf-8")
+    )
+    if not expected_passcode or not matches:
         raise HTTPException(status_code=401, detail="Invalid officer ID or passcode.")
 
     token, expires_at = create_session_token(record)
