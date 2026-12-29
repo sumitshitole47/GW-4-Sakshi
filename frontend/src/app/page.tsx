@@ -20,6 +20,10 @@ import { cacheTrustState } from "@/lib/crypto-offline";
 import { useI18n, type Locale } from "@/lib/i18n";
 import { BackendWakeBanner } from "@/components/BackendWakeBanner";
 import { BentoShowcase } from "@/components/BentoShowcase";
+import {
+  JudgeDemoGuide,
+  JudgeDemoTriggerButton,
+} from "@/components/JudgeDemoGuide";
 import { CitizenVerifier } from "@/components/CitizenVerifier";
 import { QrGossipWitness } from "@/components/QrGossipWitness";
 import { DepartmentConsole } from "@/components/DepartmentConsole";
@@ -50,6 +54,8 @@ export default function Home() {
   const [wakeState, setWakeState] = useState<"idle" | "waking" | "failed">("idle");
   const [wakeElapsed, setWakeElapsed] = useState(0);
   const [wakeTrigger, setWakeTrigger] = useState(0);
+  const [demoOpen, setDemoOpen] = useState(false);
+  const [demoStep, setDemoStep] = useState(0);
 
   // Lock window scroll only when inside Studio workbench views; keep Showcase smoothly scrollable
   useEffect(() => {
@@ -303,6 +309,19 @@ export default function Home() {
                 })}
               </div>
 
+              <JudgeDemoTriggerButton
+                active={demoOpen}
+                onClick={() => {
+                  if (!demoOpen) {
+                    setDemoOpen(true);
+                    setDemoStep(0);
+                    setActiveTab("citizen");
+                  } else {
+                    setDemoOpen(false);
+                  }
+                }}
+              />
+
               <div className="hidden lg:block">
                 <MagneticButton
                   variant="lime"
@@ -315,6 +334,15 @@ export default function Home() {
             </div>
           </div>
         </header>
+
+        {/* Interactive 3-Minute Judge Demo Walkthrough Bar */}
+        <JudgeDemoGuide
+          open={demoOpen}
+          step={demoStep}
+          onStepChange={setDemoStep}
+          onJumpTab={(tab) => setActiveTab(tab)}
+          onClose={() => setDemoOpen(false)}
+        />
 
         {/* Cold-start Wake Banner (only when initial load hits sleeping backend) */}
         {wakeState !== "idle" && health === null && (

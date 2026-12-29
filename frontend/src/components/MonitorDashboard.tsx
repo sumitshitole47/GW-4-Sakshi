@@ -203,6 +203,17 @@ export function MonitorDashboard({ onDataChanged }: MonitorDashboardProps) {
   const [watchdog, setWatchdog] = useState<WatchdogStatusResponse | null>(null);
   const [watchdogError, setWatchdogError] = useState<string | null>(null);
   const [watchdogPolling, setWatchdogPolling] = useState(false);
+  const [nowSec, setNowSec] = useState<number | null>(null);
+
+  useEffect(() => {
+    const syncNow = () => setNowSec(Math.floor(Date.now() / 1000));
+    const initTimer = window.setTimeout(syncNow, 0);
+    const interval = window.setInterval(syncNow, 30000);
+    return () => {
+      window.clearTimeout(initTimer);
+      window.clearInterval(interval);
+    };
+  }, []);
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
   const [auditing, setAuditing] = useState(false);
@@ -663,120 +674,164 @@ export function MonitorDashboard({ onDataChanged }: MonitorDashboardProps) {
 
             {/* Independent External Witness Node Card (spans full width on xl) */}
             <section className="rounded-[28px] border border-[#0B2E22]/12 bg-white p-5 shadow-[0_14px_34px_-24px_rgba(11,46,34,0.16)] xl:col-span-2">
-              <div className="flex flex-wrap items-center justify-between gap-3">
-                <div className="flex items-center gap-3">
-                  <div
-                    className={`flex h-10 w-10 shrink-0 items-center justify-center rounded-2xl ${
-                      WATCHDOG_BASE_URL && watchdog
-                        ? watchdog.alert_count > 0
-                          ? "bg-[#FF3B30] text-white"
-                          : "bg-[#0B2E22] text-[#E1FF04]"
-                        : "bg-[#F1F2EE] text-[#0B2E22]"
-                    }`}
-                  >
-                    {watchdog && watchdog.alert_count > 0 ? (
-                      <ShieldAlert className="h-5 w-5" />
-                    ) : (
-                      <ShieldCheck className="h-5 w-5" />
-                    )}
-                  </div>
-                  <div>
-                    <div className="flex flex-wrap items-center gap-2">
-                      <h3 className="font-display text-sm font-extrabold text-[#0B2E22]">
-                        Independent External Witness Node
-                      </h3>
-                      <span
-                        className={`rounded-full px-2.5 py-0.5 font-mono text-[9.5px] font-extrabold uppercase tracking-wide ${
-                          WATCHDOG_BASE_URL && watchdog
-                            ? watchdog.alert_count > 0
-                              ? "bg-[#FF3B30] text-white"
-                              : "bg-emerald-500/15 text-[#15803D]"
-                            : "bg-amber-100 text-amber-900"
-                        }`}
-                      >
-                        {WATCHDOG_BASE_URL && watchdog
-                          ? watchdog.alert_count > 0
-                            ? `ALERT (${watchdog.alert_count})`
-                            : "EXTERNAL LIVE"
-                          : "EMBEDDED MODE"}
-                      </span>
-                    </div>
-                    <p className="mt-0.5 text-xs text-[#0B2E22]/65">
-                      {WATCHDOG_BASE_URL
-                        ? `Zero-shared-infrastructure auditor at ${WATCHDOG_BASE_URL}`
-                        : "Running in Embedded Monitor Mode (Deploy watchdog/ separately and set NEXT_PUBLIC_WATCHDOG_URL for zero-shared-infrastructure auditing)"}
-                    </p>
-                  </div>
-                </div>
+              {(() => {
+                const activeAlertsCount =
+                  watchdog?.active_alert_count ??
+                  (watchdog?.active_alerts ? watchdog.active_alerts.length : watchdog?.alert_count ?? 0);
+                const historicalAlertsCount =
+                  watchdog?.alert_history?.length ??
+                  watchdog?.alerts?.length ??
+                  watchdog?.alert_count ??
+                  0;
+                const intervalSec = watchdog?.poll_interval_seconds ?? 300;
+                const intervalMin = Math.max(1, Math.round(intervalSec / 60));
+                const lastCheckAt = watchdog?.last_check_at ?? null;
+                const ageSec =
+                  lastCheckAt && Number.isFinite(lastCheckAt) && nowSec !== null
+                    ? Math.max(0, nowSec - lastCheckAt)
+                    : null;
+                const isFresh = ageSec !== null && ageSec <= 2 * intervalSec;
+                const ageLabel =
+                  ageSec === null
+                    ? ""
+                    : ageSec < 60
+                      ? `${ageSec}s ago`
+                      : `${Math.round(ageSec / 60)}m ago`;
+                const isWatchdogHealthy = activeAlertsCount === 0;
 
-                {WATCHDOG_BASE_URL && (
-                  <MagneticButton
-                    variant="dark"
-                    size="sm"
-                    hideIcon
-                    disabled={watchdogPolling}
-                    onClick={() => void handlePollWatchdog()}
-                  >
-                    {watchdogPolling ? (
-                      <Loader2 className="h-3.5 w-3.5 animate-spin text-[#E1FF04]" />
-                    ) : (
-                      <Activity className="h-3.5 w-3.5 text-[#E1FF04]" />
-                    )}
-                    {watchdogPolling ? "Auditing…" : "Run External Audit Now"}
-                  </MagneticButton>
-                )}
-              </div>
+                return (
+                  <>
+                    <div className="flex flex-wrap items-center justify-between gap-3">
+                      <div className="flex items-center gap-3">
+                        <div
+                          className={`flex h-10 w-10 shrink-0 items-center justify-center rounded-2xl ${
+                            WATCHDOG_BASE_URL && watchdog
+                              ? !isWatchdogHealthy
+                                ? "bg-[#FF3B30] text-white"
+                                : "bg-[#0B2E22] text-[#E1FF04]"
+                              : "bg-[#F1F2EE] text-[#0B2E22]"
+                          }`}
+                        >
+                          {watchdog && !isWatchdogHealthy ? (
+                            <ShieldAlert className="h-5 w-5" />
+                          ) : (
+                            <ShieldCheck className="h-5 w-5" />
+                          )}
+                        </div>
+                        <div>
+                          <div className="flex flex-wrap items-center gap-2">
+                            <h3 className="font-display text-sm font-extrabold text-[#0B2E22]">
+                              Independent External Witness Node
+                            </h3>
+                            <span
+                              className={`rounded-full px-2.5 py-0.5 font-mono text-[9.5px] font-extrabold uppercase tracking-wide ${
+                                WATCHDOG_BASE_URL && watchdog
+                                  ? !isWatchdogHealthy
+                                    ? "bg-[#FF3B30] text-white"
+                                    : "bg-emerald-500/15 text-[#15803D]"
+                                  : "bg-amber-100 text-amber-900"
+                              }`}
+                            >
+                              {WATCHDOG_BASE_URL && watchdog
+                                ? !isWatchdogHealthy
+                                  ? `ALERT (${activeAlertsCount} active)`
+                                  : "HEALTHY (0 active)"
+                                : "EMBEDDED MODE"}
+                            </span>
+                            {WATCHDOG_BASE_URL && watchdog && (
+                              <span
+                                className={`inline-flex items-center gap-1 rounded-full px-2.5 py-0.5 font-mono text-[9.5px] font-bold ${
+                                  isFresh
+                                    ? "bg-emerald-500/15 text-[#15803D]"
+                                    : "bg-amber-100 text-amber-900"
+                                }`}
+                              >
+                                <Clock className="h-2.5 w-2.5" />
+                                {isFresh
+                                  ? `Live & Fresh · Checked ${ageLabel}${watchdog.auto_poll_enabled !== false ? ` · Auto-poll every ${intervalMin}m` : ""}`
+                                  : "Stale / Awaiting Poll · Click Run External Audit Now"}
+                              </span>
+                            )}
+                          </div>
+                          <p className="mt-0.5 text-xs text-[#0B2E22]/65">
+                            {WATCHDOG_BASE_URL
+                              ? `Zero-shared-infrastructure auditor at ${WATCHDOG_BASE_URL}`
+                              : "Running in Embedded Monitor Mode (Deploy watchdog/ separately and set NEXT_PUBLIC_WATCHDOG_URL for zero-shared-infrastructure auditing)"}
+                          </p>
+                        </div>
+                      </div>
 
-              {watchdogError && (
-                <p className="mt-3 rounded-xl border border-[#FF3B30]/30 bg-[#FFF5F5] px-3 py-2 text-xs font-semibold text-[#B42318]">
-                  External watchdog unreachable: {watchdogError}
-                </p>
-              )}
-
-              {WATCHDOG_BASE_URL && watchdog && (
-                <div className="mt-4 grid grid-cols-1 gap-3 sm:grid-cols-4">
-                  <div className="rounded-2xl border border-[#0B2E22]/8 bg-[#FAF9F6] px-3.5 py-2.5">
-                    <div className="font-mono text-[9.5px] font-bold uppercase text-[#0B2E22]/50">
-                      Pinning Mode
-                    </div>
-                    <div className="mt-0.5 font-mono text-xs font-extrabold text-[#0B2E22]">
-                      {watchdog.pinned_mode === "env_pinned" ? "ENV Pinned" : "TOFU Pinned"}
-                    </div>
-                  </div>
-                  <div className="rounded-2xl border border-[#0B2E22]/8 bg-[#FAF9F6] px-3.5 py-2.5">
-                    <div className="font-mono text-[9.5px] font-bold uppercase text-[#0B2E22]/50">
-                      Verified Tree Size (MH)
-                    </div>
-                    <div className="mt-0.5 font-mono text-xs font-extrabold text-[#0B2E22]">
-                      {watchdog.verified_checkpoints["sakshi.in/mh-revenue"]?.size ?? "—"}
-                    </div>
-                  </div>
-                  <div className="rounded-2xl border border-[#0B2E22]/8 bg-[#FAF9F6] px-3.5 py-2.5">
-                    <div className="font-mono text-[9.5px] font-bold uppercase text-[#0B2E22]/50">
-                      Verified Root (MH)
-                    </div>
-                    <div className="mt-0.5 truncate font-mono text-xs font-extrabold text-[#0B2E22]">
-                      {truncateHash(
-                        watchdog.verified_checkpoints["sakshi.in/mh-revenue"]?.root_hex,
-                        8,
-                        6
+                      {WATCHDOG_BASE_URL && (
+                        <MagneticButton
+                          variant="dark"
+                          size="sm"
+                          hideIcon
+                          disabled={watchdogPolling}
+                          onClick={() => void handlePollWatchdog()}
+                        >
+                          {watchdogPolling ? (
+                            <Loader2 className="h-3.5 w-3.5 animate-spin text-[#E1FF04]" />
+                          ) : (
+                            <Activity className="h-3.5 w-3.5 text-[#E1FF04]" />
+                          )}
+                          {watchdogPolling ? "Auditing…" : "Run External Audit Now"}
+                        </MagneticButton>
                       )}
                     </div>
-                  </div>
-                  <div className="rounded-2xl border border-[#0B2E22]/8 bg-[#FAF9F6] px-3.5 py-2.5">
-                    <div className="font-mono text-[9.5px] font-bold uppercase text-[#0B2E22]/50">
-                      Independent Alerts
-                    </div>
-                    <div
-                      className={`mt-0.5 font-mono text-xs font-extrabold ${
-                        watchdog.alert_count > 0 ? "text-[#FF3B30]" : "text-[#15803D]"
-                      }`}
-                    >
-                      {watchdog.alert_count} · {formatTimestamp(watchdog.last_check_at)}
-                    </div>
-                  </div>
-                </div>
-              )}
+
+                    {watchdogError && (
+                      <p className="mt-3 rounded-xl border border-[#FF3B30]/30 bg-[#FFF5F5] px-3 py-2 text-xs font-semibold text-[#B42318]">
+                        External watchdog unreachable: {watchdogError}
+                      </p>
+                    )}
+
+                    {WATCHDOG_BASE_URL && watchdog && (
+                      <div className="mt-4 grid grid-cols-1 gap-3 sm:grid-cols-4">
+                        <div className="rounded-2xl border border-[#0B2E22]/8 bg-[#FAF9F6] px-3.5 py-2.5">
+                          <div className="font-mono text-[9.5px] font-bold uppercase text-[#0B2E22]/50">
+                            Pinning Mode
+                          </div>
+                          <div className="mt-0.5 font-mono text-xs font-extrabold text-[#0B2E22]">
+                            {watchdog.pinned_mode === "env_pinned" ? "ENV Pinned" : "TOFU Pinned"}
+                          </div>
+                        </div>
+                        <div className="rounded-2xl border border-[#0B2E22]/8 bg-[#FAF9F6] px-3.5 py-2.5">
+                          <div className="font-mono text-[9.5px] font-bold uppercase text-[#0B2E22]/50">
+                            Verified Tree Size (MH)
+                          </div>
+                          <div className="mt-0.5 font-mono text-xs font-extrabold text-[#0B2E22]">
+                            {watchdog.verified_checkpoints["sakshi.in/mh-revenue"]?.size ?? "—"}
+                          </div>
+                        </div>
+                        <div className="rounded-2xl border border-[#0B2E22]/8 bg-[#FAF9F6] px-3.5 py-2.5">
+                          <div className="font-mono text-[9.5px] font-bold uppercase text-[#0B2E22]/50">
+                            Verified Root (MH)
+                          </div>
+                          <div className="mt-0.5 truncate font-mono text-xs font-extrabold text-[#0B2E22]">
+                            {truncateHash(
+                              watchdog.verified_checkpoints["sakshi.in/mh-revenue"]?.root_hex,
+                              8,
+                              6
+                            )}
+                          </div>
+                        </div>
+                        <div className="rounded-2xl border border-[#0B2E22]/8 bg-[#FAF9F6] px-3.5 py-2.5">
+                          <div className="font-mono text-[9.5px] font-bold uppercase text-[#0B2E22]/50">
+                            Active / Historical Alerts
+                          </div>
+                          <div
+                            className={`mt-0.5 font-mono text-xs font-extrabold ${
+                              !isWatchdogHealthy ? "text-[#FF3B30]" : "text-[#15803D]"
+                            }`}
+                          >
+                            {activeAlertsCount} active · {historicalAlertsCount} total
+                          </div>
+                        </div>
+                      </div>
+                    )}
+                  </>
+                );
+              })()}
             </section>
 
             {/* RIGHT: Elevated White Federation Bridge Card */}

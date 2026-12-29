@@ -11,6 +11,7 @@ import {
   ChevronDown,
   ChevronRight,
   Copy,
+  Download,
   EyeOff,
   FileText,
   KeyRound,
@@ -49,8 +50,10 @@ import { GeoEvidenceCard } from "@/components/GeoEvidenceCard";
 import { CameraQrScanner } from "@/components/CameraQrScanner";
 import { PrintableCertificate } from "@/components/PrintableCertificate";
 import { TrustAnchorBadge } from "@/components/TrustAnchorBadge";
+import { TrustReceiptTimeline } from "@/components/TrustReceiptTimeline";
 import { PrivacyLockCard } from "@/components/PrivacyLockCard";
 import { BackendWakeBanner } from "@/components/BackendWakeBanner";
+import { downloadW3CCredential } from "@/lib/vc-export";
 
 const LOCALE_OPTIONS: Array<{ code: Locale; label: string }> = [
   { code: "en", label: "EN" },
@@ -770,6 +773,26 @@ function VerifyPageContent() {
               </div>
             ) : null}
 
+            {/* Plain-English Trust Receipt Timeline */}
+            {(proof || cpState.checkpoint) && (
+              <TrustReceiptTimeline
+                mode={isOffline || !verifyRes ? "offline" : "online"}
+                origin={proof?.origin ?? cpState.checkpoint?.origin ?? ""}
+                officerLabel={activeAuthority?.officer_name ?? proof?.dept}
+                issuerKeyId={proof?.entry.kid ?? verifyRes?.issuer_kid}
+                issuerSigOk={verifyRes?.checks.issuer_signature ?? null}
+                leafIndex={proof?.leaf_index ?? null}
+                treeSize={proof?.checkpoint.size ?? cpState.checkpoint?.size ?? null}
+                inclusionOk={verifyRes?.checks.merkle_inclusion ?? null}
+                isLatestVersion={verifyRes?.checks.smt_is_latest_version ?? null}
+                isNotRevoked={verifyRes?.checks.not_revoked ?? null}
+                logPublicKeyHex={
+                  proof?.keys.log_public_key?.public_key_hex ??
+                  (cpState.checkpoint ? lookupLogKey(cpState.checkpoint) : null)
+                }
+              />
+            )}
+
             {/* Official Document Details Key-Value Sheet */}
             {proof && (
               <section className="overflow-hidden rounded-[24px] border border-[#0B2E22]/10 bg-white shadow-[0_16px_40px_-28px_rgba(11,46,34,0.2)]">
@@ -957,6 +980,17 @@ function VerifyPageContent() {
                 <Camera className="h-3.5 w-3.5" />
                 {t("scanner.btnScan")}
               </button>
+
+              {proof && (
+                <button
+                  type="button"
+                  onClick={() => downloadW3CCredential(proof)}
+                  className="inline-flex cursor-pointer items-center gap-1.5 rounded-full border border-[#0B2E22]/15 bg-white px-4 py-2 text-xs font-bold text-[#0B2E22] transition hover:bg-[#0B2E22] hover:text-[#E1FF04]"
+                >
+                  <Download className="h-3.5 w-3.5" />
+                  Export W3C VC v2.0 (.json)
+                </button>
+              )}
 
               {shareUrl && (
                 <button

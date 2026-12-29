@@ -162,6 +162,31 @@ const EN_STRINGS: Record<string, string> = {
     "Could not reach the cloud backend after waiting. Check your connection or retry.",
   "wake.retry": "Retry Connection",
 
+  // 3-Minute Judge Demo Walkthrough
+  "demo.startBtn": "Start 3-Min Judge Demo",
+  "demo.startShort": "3-Min Demo",
+  "demo.prev": "Prev",
+  "demo.next": "Next",
+  "demo.finish": "Finish",
+  "demo.jumpVerify": "Jump to Verify",
+  "demo.jumpWatchdog": "Jump to Watchdog",
+  "demo.jumpAttackLab": "Jump to Attack Lab",
+  "demo.step1Title": "Zero-PII Citizen Verification",
+  "demo.step1Body":
+    "Anonymous lookup proves the math without leaking personal data. Click 'Simulate Citizen Presenting QR Token (Demo)' to unlock fields and inspect the Officer Seal + Pinned Key.",
+  "demo.step2Title": "Why Not Just DigiLocker?",
+  "demo.step2Body":
+    "DigiLocker proves document access; SAKSHI proves the government's own ledger history was never silently rewritten or backdated. Inspect the Version Timeline & Merkle Proof Tree.",
+  "demo.step3Title": "Independent External Watchdog",
+  "demo.step3Body":
+    "The external watchdog runs on a separate server with zero shared database or private keys. Click 'Run External Audit Now' to verify append-only consistency.",
+  "demo.step4Title": "Catch an Insider Lying (Split-View)",
+  "demo.step4Body":
+    "A rogue server can show one record to a citizen and another to a court. Click 'Split-View Server (OPEN)' to watch the Normal Govt Portal get FOOLED while SAKSHI catches it.",
+  "demo.step5Title": "Scan Live QR on Your Phone",
+  "demo.step5Body":
+    "Open 'Print Extract' to view the Official Certificate & QR, then scan it with your phone camera to verify online or completely offline.",
+
   // Citizen Verifier
   "verifier.title": "Verify a Public Record",
   "verifier.subtitle":
@@ -825,6 +850,30 @@ const HI_STRINGS: Record<string, string> = {
     "प्रतीक्षा के बाद भी क्लाउड बैकएंड उपलब्ध नहीं हुआ। कृपया पुनः प्रयास करें।",
   "wake.retry": "पुनः प्रयास करें",
 
+  "demo.startBtn": "3-मिनट जज डेमो शुरू करें",
+  "demo.startShort": "3-मि डेमो",
+  "demo.prev": "पिछला",
+  "demo.next": "अगला",
+  "demo.finish": "समाप्त",
+  "demo.jumpVerify": "Verify पर जाएँ",
+  "demo.jumpWatchdog": "Watchdog पर जाएँ",
+  "demo.jumpAttackLab": "Attack Lab पर जाएँ",
+  "demo.step1Title": "शून्य-PII नागरिक सत्यापन",
+  "demo.step1Body":
+    "बिना निजी डेटा दिखाए गणितीय जांच होती है। 'Simulate Citizen Presenting QR Token (Demo)' दबाकर विवरण और अधिकारी मुहर + पिन्ड कुंजी देखें।",
+  "demo.step2Title": "सिर्फ़ DigiLocker ही क्यों नहीं?",
+  "demo.step2Body":
+    "DigiLocker दस्तावेज़ पहुँच दिखाता है; SAKSHI साबित करता है कि सरकारी लेजर इतिहास को कभी बदला या बैकडेट नहीं किया गया।",
+  "demo.step3Title": "स्वतंत्र बाहरी वॉचडॉग",
+  "demo.step3Body":
+    "बाहरी वॉचडॉग अलग सर्वर पर बिना साझा DB या निजी कुंजी के चलता है। 'Run External Audit Now' दबाकर लाइव जांच करें।",
+  "demo.step4Title": "अंदरूनी झूठ पकड़ें (स्प्लिट-व्यू)",
+  "demo.step4Body":
+    "धोखेबाज़ सर्वर दो लोगों को अलग रिकॉर्ड दिखा सकता है। 'Split-View Server (OPEN)' चलाकर देखें कि सामान्य पोर्टल धोखा खाता है जबकि SAKSHI पकड़ता है।",
+  "demo.step5Title": "अपने फ़ोन से लाइव QR स्कैन करें",
+  "demo.step5Body":
+    "'Print Extract' खोलें और आधिकारिक QR को अपने फ़ोन कैमरे से स्कैन करके ऑनलाइन या ऑफ़लाइन जांचें।",
+
   // Citizen Verifier
   "verifier.title": "सरकारी रिकॉर्ड जांचें",
   "verifier.subtitle":
@@ -1487,6 +1536,30 @@ const MR_STRINGS: Record<string, string> = {
   "wake.failedSubtitle":
     "प्रतीक्षेनंतरही क्लाउड बॅकएंड उपलब्ध झाला नाही. कृपया पुन्हा प्रयत्न करा.",
   "wake.retry": "पुन्हा प्रयत्न करा",
+
+  "demo.startBtn": "3-मिनिट जज डेमो सुरू करा",
+  "demo.startShort": "3-मि डेमो",
+  "demo.prev": "मागे",
+  "demo.next": "पुढे",
+  "demo.finish": "पूर्ण",
+  "demo.jumpVerify": "Verify वर जा",
+  "demo.jumpWatchdog": "Watchdog वर जा",
+  "demo.jumpAttackLab": "Attack Lab वर जा",
+  "demo.step1Title": "शून्य-PII नागरिक पडताळणी",
+  "demo.step1Body":
+    "खाजगी डेटा न दाखवता गणिती पडताळणी होते. 'Simulate Citizen Presenting QR Token (Demo)' क्लिक करून माहिती आणि अधिकारी शिक्का पहा.",
+  "demo.step2Title": "फक्त DigiLocker का नाही?",
+  "demo.step2Body":
+    "DigiLocker दस्तऐवज प्रवेश दाखवतो; SAKSHI सिद्ध करतो की सरकारी इतिहास कधीही बदलला किंवा बॅकडेट केला गेला नाही.",
+  "demo.step3Title": "स्वतंत्र बाह्य वॉचडॉग",
+  "demo.step3Body":
+    "बाह्य वॉचडॉग वेगळ्या सर्व्हरवर सामायिक DB किंवा खाजगी कीशिवाय चालतो. 'Run External Audit Now' क्लिक करा.",
+  "demo.step4Title": "आतील फसवणूक पकडा (स्प्लिट-व्ह्यू)",
+  "demo.step4Body":
+    "बनावट सर्व्हर दोन व्यक्तींना वेगळ्या नोंदी दाखवू शकतो. 'Split-View Server (OPEN)' चालवून पहा — सामान्य पोर्टल फसते पण SAKSHI पकडतो.",
+  "demo.step5Title": "तुमच्या फोनवर थेट QR स्कॅन करा",
+  "demo.step5Body":
+    "'Print Extract' उघडा आणि अधिकृत QR फोन कॅमेऱ्याने स्कॅन करून ऑनलाइन किंवा ऑफलाइन पडताळणी करा.",
 
   // Citizen Verifier
   "verifier.title": "सरकारी नोंद तपासा",

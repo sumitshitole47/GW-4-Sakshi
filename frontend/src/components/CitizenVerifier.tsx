@@ -15,6 +15,7 @@ import {
   ChevronRight,
   Copy,
   Database,
+  Download,
   ExternalLink,
   EyeOff,
   FileCode2,
@@ -72,9 +73,11 @@ import { IssuerAuthorityCard } from "./IssuerAuthorityCard";
 import { GeoEvidenceCard } from "./GeoEvidenceCard";
 import { CameraQrScanner } from "./CameraQrScanner";
 import { TrustAnchorBadge } from "./TrustAnchorBadge";
+import { TrustReceiptTimeline } from "./TrustReceiptTimeline";
 import { PrivacyLockCard } from "./PrivacyLockCard";
 import { BackendWakeBanner } from "./BackendWakeBanner";
 import { MagneticButton } from "./motion/MagneticButton";
+import { downloadW3CCredential } from "@/lib/vc-export";
 import {
   checkExistingTrustAnchor,
   getPinnedLogKeyForOrigin,
@@ -1448,6 +1451,21 @@ export function CitizenVerifier({
                   </div>
                 </div>
 
+                {/* 1.5 Plain-English Trust Receipt Timeline */}
+                <TrustReceiptTimeline
+                  mode="online"
+                  origin={proof.origin}
+                  officerLabel={proof.issuer_authority?.officer_name ?? proof.dept}
+                  issuerKeyId={proof.entry.kid}
+                  issuerSigOk={checks.issuer_signature}
+                  leafIndex={proof.leaf_index}
+                  treeSize={proof.checkpoint.size}
+                  inclusionOk={checks.merkle_inclusion}
+                  isLatestVersion={checks.smt_is_latest_version}
+                  isNotRevoked={checks.not_revoked}
+                  logPublicKeyHex={proof.keys.log_public_key?.public_key_hex}
+                />
+
                 {/* 2. Official Extract Sheet (Modern Indian DPI Credential) */}
                 <div className="overflow-hidden rounded-[28px] border border-[#0B2E22]/10 bg-white shadow-[0_18px_44px_-28px_rgba(11,46,34,0.2)]">
                   <div className="flex h-1.5 w-full">
@@ -1613,6 +1631,16 @@ export function CitizenVerifier({
                   >
                     <Printer className="h-3.5 w-3.5 text-[#0B2E22]" />
                     {t("cert.btnPrint")}
+                  </MagneticButton>
+
+                  <MagneticButton
+                    variant="white"
+                    size="sm"
+                    hideIcon
+                    onClick={() => downloadW3CCredential(proof)}
+                  >
+                    <Download className="h-3.5 w-3.5 text-[#0B2E22]" />
+                    Export W3C VC v2.0 (.json)
                   </MagneticButton>
                 </div>
 

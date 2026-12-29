@@ -1154,22 +1154,32 @@ export interface WatchdogAlert {
 
 export interface WatchdogHealthResponse {
   status: string;
+  current_status?: "HEALTHY" | "ALERT" | string;
   mode: string;
   target_url: string;
   pinned_mode: "env_pinned" | "tofu_pinned" | string;
+  auto_poll_enabled?: boolean;
+  poll_interval_seconds?: number;
   last_check_at: number | null;
+  active_alert_count?: number;
   alert_count: number;
 }
 
 export interface WatchdogStatusResponse {
   status: "HEALTHY" | "ALERT" | string;
+  current_status?: "HEALTHY" | "ALERT" | string;
   mode: string;
   target_url: string;
   pinned_mode: "env_pinned" | "tofu_pinned" | string;
+  auto_poll_enabled?: boolean;
+  poll_interval_seconds?: number;
   origins: string[];
   pinned_keys: Record<string, { public_key_hex: string; key_id: string; source: string; pinned_at: number }>;
   verified_checkpoints: Record<string, WatchdogVerifiedCheckpoint>;
+  active_alerts?: WatchdogAlert[];
+  active_alert_count?: number;
   alerts: WatchdogAlert[];
+  alert_history?: WatchdogAlert[];
   alert_count: number;
   last_check_at: number | null;
 }
@@ -1177,8 +1187,11 @@ export interface WatchdogStatusResponse {
 export interface WatchdogPollResponse {
   ok: boolean;
   status: "HEALTHY" | "ALERT" | string;
+  current_status?: "HEALTHY" | "ALERT" | string;
   mode: string;
   pinned_mode: "env_pinned" | "tofu_pinned" | string;
+  auto_poll_enabled?: boolean;
+  poll_interval_seconds?: number;
   results: Array<{
     origin: string;
     ok: boolean;
@@ -1188,7 +1201,10 @@ export interface WatchdogPollResponse {
     root_hex?: string;
     checked_at: number;
   }>;
+  active_alerts?: WatchdogAlert[];
+  active_alert_count?: number;
   alerts: WatchdogAlert[];
+  alert_history?: WatchdogAlert[];
   alert_count: number;
   verified_checkpoints: Record<string, WatchdogVerifiedCheckpoint>;
   last_check_at: number | null;
